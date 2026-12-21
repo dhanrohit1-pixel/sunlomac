@@ -35,7 +35,7 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '2.1.0';
+const SERVER_VERSION = '2.2.0';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
@@ -544,17 +544,36 @@ function detectFfmpegAvailability() {
   }
   ffmpegResolvedPath = getFfmpegPath();
   try {
-    execFileSync(ffmpegResolvedPath, ['-version'], {
-      stdio: 'ignore',
-      timeout: 3000,
+    // Run a real 50ms silent s16le -> libmp3lame encode probe (not just -version!)
+    // so broken/incomplete/Gatekeeper-blocked ffmpeg builds fall back cleanly to ws_adpcm.
+    const probePcm = Buffer.alloc(48000 * 0.05 * 4); // 50ms stereo s16le @ 48kHz
+    const out = execFileSync(ffmpegResolvedPath, [
+      '-loglevel', 'error',
+      '-f', 's16le',
+      '-ar', String(SAMPLE_RATE),
+      '-ac', String(CHANNELS),
+      '-i', 'pipe:0',
+      '-c:a', 'libmp3lame',
+      '-b:a', '128k',
+      '-write_xing', '0',
+      '-id3v2_version', '0',
+      '-f', 'mp3',
+      'pipe:1'
+    ], {
+      input: probePcm,
+      stdio: ['pipe', 'pipe', 'pipe'],
+      timeout: 4000,
       windowsHide: true
     });
+    if (!out || out.length < 32) {
+      throw new Error('empty MP3 probe output');
+    }
     ffmpegAvailable = true;
-    console.log(`[Codec Engine] FFmpeg verified: ${ffmpegResolvedPath} (MP3 64k/128k/320k + IMA ADPCM ready)`);
+    console.log(`[Codec Engine] FFmpeg verified (real MP3 encode OK, ${out.length}B): ${ffmpegResolvedPath}`);
     return true;
-  } catch (_) {
+  } catch (err) {
     ffmpegAvailable = false;
-    console.log('[Codec Engine] FFmpeg not found — using built-in zero-dependency IMA ADPCM fallback (ws_adpcm).');
+    console.log(`[Codec Engine] FFmpeg unavailable (${err && err.message ? err.message.slice(0, 120) : 'probe failed'}) — using built-in IMA ADPCM (ws_adpcm).`);
     return false;
   }
 }
@@ -641,6 +660,19 @@ function spawnTranscoder(session, tierKey) {
   }
 
   tier.ffmpeg = ff;
+  const startedAt = Date.now();
+  let producedBytes = 0;
+  let zeroByteTimer = setTimeout(() => {
+    if (tier.ffmpeg === ff && producedBytes === 0 && ((tier.wsListeners && tier.wsListeners.size > 0) || (tier.listeners && tier.listeners.size > 0))) {
+      console.warn(`[FFmpeg Watchdog - Session ${session.id} ${tierKey}] 0 MP3 bytes after 1.5s — switching all clients to built-in IMA ADPCM.`);
+      ffmpegAvailable = false;
+      try { ff.kill('SIGTERM'); } catch (_) {}
+      if (tier.ffmpeg === ff) tier.ffmpeg = null;
+      for (const s of sessions.values()) {
+        transitionSessionToAdpcmFallback(s, 'ffmpeg_zero_output');
+      }
+    }
+  }, 1500);
 
   // Always drain stderr so FFmpeg never deadlocks on a full 64KB OS pipe buffer
   if (ff.stderr) {
@@ -657,22 +689,31 @@ function spawnTranscoder(session, tierKey) {
   }
 
   ff.on('error', (err) => {
+    clearTimeout(zeroByteTimer);
     console.error(`[FFmpeg Error - Session ${session.id} ${tierKey}]`, err.message);
     if (tier.ffmpeg === ff) tier.ffmpeg = null;
-    if (err && (err.code === 'ENOENT' || err.code === 'EACCES')) {
-      ffmpegAvailable = false;
-      for (const s of sessions.values()) {
-        transitionSessionToAdpcmFallback(s, err.code);
-      }
+    ffmpegAvailable = false;
+    for (const s of sessions.values()) {
+      transitionSessionToAdpcmFallback(s, err && err.code ? err.code : 'ffmpeg_error');
     }
   });
 
   ff.stdout.on('data', (chunk) => {
+    producedBytes += chunk.length;
+    if (zeroByteTimer) { clearTimeout(zeroByteTimer); zeroByteTimer = null; }
     broadcastTier(session, tierKey, chunk);
   });
 
-  ff.on('close', () => {
+  ff.on('close', (code) => {
+    if (zeroByteTimer) { clearTimeout(zeroByteTimer); zeroByteTimer = null; }
     if (tier.ffmpeg === ff) tier.ffmpeg = null;
+    if (code !== 0 && code !== null && !isShuttingDown && producedBytes === 0 && (Date.now() - startedAt) < 10000) {
+      console.warn(`[FFmpeg Exited ${code} - Session ${session.id} ${tierKey}] Produced 0 bytes — falling back to built-in IMA ADPCM.`);
+      ffmpegAvailable = false;
+      for (const s of sessions.values()) {
+        transitionSessionToAdpcmFallback(s, `ffmpeg_exit_${code}`);
+      }
+    }
   });
 }
 
@@ -1371,7 +1412,7 @@ wss.on('connection', (ws, req) => {
   ws.clientHost = hostHdr;
   ws.transport = isBroadcaster
     ? 'broadcaster'
-    : (urlTransport || (isLocalHostHeader ? 'ws_pcm' : (ffmpegAvailable ? 'ws_mp3' : 'ws_adpcm')));
+    : (urlTransport || (isLocalHostHeader ? 'ws_pcm' : 'ws_adpcm'));
   if (!isBroadcaster && !ffmpegAvailable && (ws.transport === 'ws_mp3' || ws.transport === 'http_mp3')) {
     ws.transport = 'ws_adpcm';
   }

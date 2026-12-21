@@ -78,7 +78,9 @@
   let fallbackPendingChunks = [];
   let fallbackPendingBytes = 0;
   let lastAudioPacketMs = 0;
+  let audioPacketCount = 0;
   let hostTcpLive = false;
+  const footerStatusEl = document.querySelector('.console-footer .footer-left .sub-label');
 
   const WORKLET_PROCESSOR_CODE = `
     class SunLoPcmWorklet extends AudioWorkletProcessor {
@@ -612,7 +614,10 @@
     const h = window.location.hostname || '';
     const isLocal = (h === '127.0.0.1' || h === 'localhost' || /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(h));
     if (isLocal && audioTier === 'realtime') return 'ws_pcm';
-    if (serverHasFfmpeg === false) return 'ws_adpcm';
+    // Default remote transport to built-in pure Web Audio IMA ADPCM (ws_adpcm):
+    // zero <audio>/MSE/createMediaElementSource/Safari bugs, zero ffmpeg dependency, ~60ms latency!
+    // Users who explicitly choose 128K or 320K use ws_mp3 when ffmpeg is verified available.
+    if (audioTier === 'realtime' || serverHasFfmpeg !== true) return 'ws_adpcm';
     if (typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/mpeg')) return 'ws_mp3';
     return 'http_mp3';
   }
@@ -894,6 +899,17 @@
         connectBoxLens.classList.add('live-active');
         connectBtnText.textContent = 'CONNECTED // LIVE';
       }
+    }
+
+    if (footerStatusEl) {
+      const codecLabel = activeTransport === 'ws_adpcm'
+        ? `ADPCM ${Math.round(currentInputSampleRate / 1000)}K`
+        : (activeTransport === 'ws_pcm' ? 'PCM 48K' : (activeTransport === 'ws_mp3' ? 'MP3 WS' : 'MP3 HTTP'));
+      const ctxTag = !audioCtx
+        ? 'AUDIO OFF'
+        : (audioCtx.state === 'running' && audioUnlockedByUser ? 'AUDIO ON' : 'TAP CONNECT');
+      const pktTag = audioPacketCount > 0 ? `PKTS:${audioPacketCount}` : (hostTcpLive ? 'NO AUDIO PKTS' : 'STANDBY');
+      footerStatusEl.textContent = `v2.2.0 • ${codecLabel} • ${pktTag} • ${ctxTag}`;
     }
   }
 
@@ -1279,6 +1295,7 @@
 
         if (event.data instanceof ArrayBuffer) {
           lastAudioPacketMs = performance.now();
+          audioPacketCount++;
           hostTcpLive = true;
           const bytes = new Uint8Array(event.data);
           // Check for 8-byte "SUNLOMP3" compressed MP3 header
@@ -1345,6 +1362,7 @@
     isPlaying = false;
     isConnectedAndListening = false;
     audioUnlockedByUser = false;
+    audioPacketCount = 0;
     mp3StallTicks = 0;
     fallbackPendingChunks = [];
     fallbackPendingBytes = 0;
@@ -1407,7 +1425,11 @@
       triggerSessionLive(true);
     }
 
-    if (!audioCtx || audioCtx.state !== 'running') {
+    if (!audioCtx) return;
+    if (audioCtx.state !== 'running') {
+      if (audioUnlockedByUser && audioCtx.state === 'suspended') {
+        audioCtx.resume().catch(() => {});
+      }
       // Do not queue stale PCM frames while AudioContext awaits user gesture unlock
       return;
     }

@@ -19,7 +19,7 @@ RES_DIR="$ROOT_DIR/dist/pkg-resources"
 OUT_DIR="$ROOT_DIR/dist"
 COMPONENT_PKG="$OUT_DIR/SUN_LO_Component.pkg"
 FINAL_PKG="$OUT_DIR/SUN_LO_macOS_Installer.pkg"
-VERSION="2.1.0"
+VERSION="2.2.0"
 
 echo "=== Building SUN LO Universal macOS Installer (.pkg) v$VERSION ==="
 
@@ -196,6 +196,12 @@ for BUNDLE in \
     fi
 done
 xattr -cr "/Library/Application Support/SUN LO" 2>/dev/null || true
+
+# Stop any old background server/tunnel daemon from a previous install so v2.2.0 takes over immediately
+pkill -f 'SUN LO/server/server.js' 2>/dev/null || true
+pkill -f 'server/server.js' 2>/dev/null || true
+pkill -f 'cloudflared.*127\.0\.0\.1:3000' 2>/dev/null || true
+sleep 1
 
 # Force CoreAudio to immediately discover SUN LO Audio Unit in Logic Pro, Ableton Live, & FL Studio
 killall -9 AudioComponentRegistrar 2>/dev/null || true
