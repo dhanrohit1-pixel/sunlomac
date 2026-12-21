@@ -1,0 +1,291 @@
+#!/usr/bin/env bash
+# ==============================================================================
+#   SUN LO (Model ST-1) — Build Precompiled Universal macOS .pkg Installer
+#   Run on macOS (local Mac or GitHub Actions macos-latest runner)
+#   Produces:
+#     dist/SUN_LO_macOS_Installer.pkg  (zero-command double-click installer!)
+#     dist/SUN_LO_macOS_Prebuilt.zip   (prebuilt bundles + server fallback)
+# ==============================================================================
+
+set -e
+set -o pipefail
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+ROOT_DIR="$(cd "$SCRIPT_DIR/.." && pwd)"
+BUILD_DIR="$ROOT_DIR/build-macos-pkg"
+STAGE_DIR="$ROOT_DIR/dist/pkg-stage"
+SCRIPTS_DIR="$ROOT_DIR/dist/pkg-scripts"
+RES_DIR="$ROOT_DIR/dist/pkg-resources"
+OUT_DIR="$ROOT_DIR/dist"
+COMPONENT_PKG="$OUT_DIR/SUN_LO_Component.pkg"
+FINAL_PKG="$OUT_DIR/SUN_LO_macOS_Installer.pkg"
+VERSION="2.1.0"
+
+echo "=== Building SUN LO Universal macOS Installer (.pkg) v$VERSION ==="
+
+rm -rf "$STAGE_DIR" "$SCRIPTS_DIR" "$RES_DIR" "$COMPONENT_PKG" "$FINAL_PKG"
+mkdir -p "$BUILD_DIR" "$OUT_DIR" "$SCRIPTS_DIR" "$RES_DIR"
+
+# 1. Fetch JUCE 8.0.3 tarball for fast deterministic CI builds
+JUCE_DIR="$BUILD_DIR/JUCE-8.0.3"
+if [ ! -f "$JUCE_DIR/CMakeLists.txt" ]; then
+    echo "[1/5] Downloading JUCE 8.0.3..."
+    TMP_JUCE="$(mktemp "${TMPDIR:-/tmp}/juce.XXXXXX.tar.gz")"
+    curl -fSL --retry 3 -o "$TMP_JUCE" "https://github.com/juce-framework/JUCE/archive/refs/tags/8.0.3.tar.gz"
+    mkdir -p "$JUCE_DIR"
+    tar -xzf "$TMP_JUCE" -C "$JUCE_DIR" --strip-components=1
+    rm -f "$TMP_JUCE"
+fi
+CMAKE_JUCE_ARG="-DFETCHCONTENT_SOURCE_DIR_JUCE=$JUCE_DIR"
+
+# 2. Build Universal 2 (arm64 + x86_64) Release artifacts
+echo "[2/5] Compiling Universal 2 (arm64;x86_64) VST3, AU, and Standalone..."
+cmake -S "$ROOT_DIR" -B "$BUILD_DIR/cmake" \
+    -G "Unix Makefiles" \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DCMAKE_OSX_ARCHITECTURES="arm64;x86_64" \
+    -DCMAKE_OSX_DEPLOYMENT_TARGET="11.0" \
+    "$CMAKE_JUCE_ARG"
+
+NCPU="$(sysctl -n hw.ncpu 2>/dev/null || echo 4)"
+cmake --build "$BUILD_DIR/cmake" --config Release --parallel "$NCPU"
+
+find_bundle() {
+    find "$BUILD_DIR/cmake/plugin" -maxdepth 6 -name "$1" -type d | head -n 1
+}
+
+VST3_SRC="$(find_bundle "SUN LO.vst3")"
+AU_SRC="$(find_bundle "SUN LO.component")"
+APP_SRC="$(find_bundle "SUN LO.app")"
+
+if [ ! -d "$VST3_SRC" ] || [ ! -d "$AU_SRC" ] || [ ! -d "$APP_SRC" ]; then
+    echo "ERROR: Missing expected built bundle(s)."
+    exit 1
+fi
+
+# 3. Stage payload (/Library/Audio/Plug-Ins/{VST3,Components}, /Applications, /Library/Application Support/SUN LO/server)
+echo "[3/5] Staging bundles & dual-arch Node.js / cloudflared runtime..."
+STAGE_SVR="$STAGE_DIR/Library/Application Support/SUN LO/server"
+mkdir -p \
+    "$STAGE_DIR/Library/Audio/Plug-Ins/VST3" \
+    "$STAGE_DIR/Library/Audio/Plug-Ins/Components" \
+    "$STAGE_DIR/Applications" \
+    "$STAGE_SVR/bin"
+
+sign_clean_bundle() {
+    local src="$1"
+    local dst="$2"
+    ditto "$src" "$dst"
+    rm -rf "$dst/Contents/Resources/server"
+    find "$dst" -name '._*' -delete 2>/dev/null || true
+    xattr -cr "$dst" 2>/dev/null || true
+    codesign --force --deep --sign - "$dst"
+    codesign --verify --deep --strict --verbose=2 "$dst"
+    echo "  Verified: $dst ($(lipo -info "$dst/Contents/MacOS/SUN LO"))"
+}
+
+sign_clean_bundle "$VST3_SRC" "$STAGE_DIR/Library/Audio/Plug-Ins/VST3/SUN LO.vst3"
+sign_clean_bundle "$AU_SRC" "$STAGE_DIR/Library/Audio/Plug-Ins/Components/SUN LO.component"
+sign_clean_bundle "$APP_SRC" "$STAGE_DIR/Applications/SUN LO.app"
+
+# Copy pure JS server files (exclude Windows .exe, .env secrets, logs & stale tunnel URLs)
+rsync -a \
+    --exclude '*.exe' \
+    --exclude '.env' \
+    --exclude 'public_tunnel_url.txt' \
+    --exclude 'sunlo_server.log' \
+    --exclude '.DS_Store' \
+    --exclude '._*' \
+    "$ROOT_DIR/server/" "$STAGE_SVR/"
+mkdir -p "$STAGE_SVR/bin"
+
+# Install production npm dependencies cleanly when node_modules isn't committed in git
+if [ ! -d "$STAGE_SVR/node_modules/express" ] || [ ! -d "$STAGE_SVR/node_modules/ws" ]; then
+    echo "  Installing Node production dependencies..."
+    if [ -f "$STAGE_SVR/package-lock.json" ]; then
+        (cd "$STAGE_SVR" && npm ci --omit=dev)
+    else
+        (cd "$STAGE_SVR" && npm install --omit=dev)
+    fi
+fi
+
+# Bundle both arm64 and x64 native Node.js & cloudflared so postinstall selects the host Mac's native binary offline
+fetch_node_arch() {
+    local narch="$1"
+    local tmp
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/node_${narch}.XXXXXX")"
+    curl -fSL --retry 3 "https://nodejs.org/dist/v22.12.0/node-v22.12.0-${narch}.tar.gz" | tar -xz -C "$tmp" --strip-components=1
+    cp "$tmp/bin/node" "$STAGE_SVR/bin/node-${narch}"
+    chmod +x "$STAGE_SVR/bin/node-${narch}"
+    codesign --force --sign - "$STAGE_SVR/bin/node-${narch}"
+    rm -rf "$tmp"
+}
+
+fetch_cf_arch() {
+    local march="$1"
+    local tmp
+    tmp="$(mktemp -d "${TMPDIR:-/tmp}/cf_${march}.XXXXXX")"
+    if curl -fSL --retry 2 "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-${march}.tgz" | tar -xz -C "$tmp"; then
+        if [ -f "$tmp/cloudflared" ]; then
+            cp "$tmp/cloudflared" "$STAGE_SVR/bin/cloudflared-${march}"
+            chmod +x "$STAGE_SVR/bin/cloudflared-${march}"
+            codesign --force --sign - "$STAGE_SVR/bin/cloudflared-${march}"
+        fi
+    fi
+    rm -rf "$tmp"
+}
+
+fetch_node_arch "darwin-arm64"
+fetch_node_arch "darwin-x64"
+fetch_cf_arch "arm64"
+fetch_cf_arch "amd64"
+
+# 4. Create postinstall script (picks native node/cloudflared, trims unused arch, clears quarantine, resets AU cache)
+cat > "$SCRIPTS_DIR/postinstall" << 'EOF'
+#!/bin/bash
+SVR_DIR="/Library/Application Support/SUN LO/server"
+SVR_BIN="$SVR_DIR/bin"
+HW_ARM64="$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)"
+UNAME_ARCH="$(uname -m)"
+
+if [ "$HW_ARM64" = "1" ] || [ "$UNAME_ARCH" = "arm64" ]; then
+    [ -x "$SVR_BIN/node-darwin-arm64" ] && mv -f "$SVR_BIN/node-darwin-arm64" "$SVR_BIN/node"
+    [ -x "$SVR_BIN/cloudflared-arm64" ] && mv -f "$SVR_BIN/cloudflared-arm64" "$SVR_BIN/cloudflared"
+else
+    [ -x "$SVR_BIN/node-darwin-x64" ] && mv -f "$SVR_BIN/node-darwin-x64" "$SVR_BIN/node"
+    [ -x "$SVR_BIN/cloudflared-amd64" ] && mv -f "$SVR_BIN/cloudflared-amd64" "$SVR_BIN/cloudflared"
+fi
+
+# Clean up opposite-architecture binaries to save ~150 MB on user's Mac
+rm -f "$SVR_BIN/node-darwin-arm64" "$SVR_BIN/node-darwin-x64" "$SVR_BIN/cloudflared-arm64" "$SVR_BIN/cloudflared-amd64" 2>/dev/null || true
+
+chmod +x "$SVR_BIN/node" "$SVR_BIN/cloudflared" 2>/dev/null || true
+chmod -R a+rX "$SVR_DIR" 2>/dev/null || true
+
+for BUNDLE in \
+    "/Library/Audio/Plug-Ins/VST3/SUN LO.vst3" \
+    "/Library/Audio/Plug-Ins/Components/SUN LO.component" \
+    "/Applications/SUN LO.app"; do
+    if [ -d "$BUNDLE" ]; then
+        xattr -cr "$BUNDLE" 2>/dev/null || true
+        chmod -R a+rX "$BUNDLE" 2>/dev/null || true
+        touch "$BUNDLE" 2>/dev/null || true
+    fi
+done
+xattr -cr "/Library/Application Support/SUN LO" 2>/dev/null || true
+
+# Force CoreAudio to immediately discover SUN LO Audio Unit in Logic Pro, Ableton Live, & FL Studio
+killall -9 AudioComponentRegistrar 2>/dev/null || true
+exit 0
+EOF
+chmod +x "$SCRIPTS_DIR/postinstall"
+
+# 5. Friendly macOS Installer.app wizard screens (Welcome + Conclusion)
+cat > "$RES_DIR/Welcome.txt" << 'EOF'
+Welcome to SUN LO (Model ST-1) — Studio Master Broadcaster
+
+This installer sets up everything automatically in one click — no Terminal commands or developer tools needed.
+
+Included in this installation:
+• VST3 Plugin (/Library/Audio/Plug-Ins/VST3/SUN LO.vst3)
+• Audio Unit Plugin (/Library/Audio/Plug-Ins/Components/SUN LO.component)
+• Standalone App (/Applications/SUN LO.app)
+• Local Audio Streaming Engine + Global Link Tunnel
+
+Works natively on Apple Silicon (M1, M2, M3, M4, M5) and Intel Macs (Universal 2).
+EOF
+
+cat > "$RES_DIR/Conclusion.txt" << 'EOF'
+SUN LO (Model ST-1) is installed and ready!
+
+Where to find SUN LO in your DAW:
+• Ableton Live: Open Settings / Preferences > Plug-Ins, make sure "Use Audio Units v2" and "Use VST3 Plug-In System Folders" are ON, then hold Option and click "Rescan". Find SUN LO under VST3 > Sun Lo or Audio Units > Sun Lo.
+• Logic Pro: Audio FX > AU Plugins > Sun Lo > SUN LO > Stereo.
+• FL Studio Mac: Options > Manage Plugins > Find Installed Plugins.
+• Studio One: Effects > Sun Lo > SUN LO.
+• Standalone App: Open "SUN LO" from your Applications folder.
+
+Restart your DAW if it was open during installation.
+EOF
+
+cat > "$RES_DIR/distribution.xml" << EOF
+<?xml version="1.0" encoding="utf-8"?>
+<installer-gui-script minSpecVersion="2">
+    <title>SUN LO (Model ST-1)</title>
+    <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
+    <welcome file="Welcome.txt" mime-type="text/plain"/>
+    <conclusion file="Conclusion.txt" mime-type="text/plain"/>
+    <domains enable_localSystem="true"/>
+    <choices-outline>
+        <line choice="default">
+            <line choice="com.sunlo.st1.pkg"/>
+        </line>
+    </choices-outline>
+    <choice id="default"/>
+    <choice id="com.sunlo.st1.pkg" visible="false">
+        <pkg-ref id="com.sunlo.st1.pkg"/>
+    </choice>
+    <pkg-ref id="com.sunlo.st1.pkg" version="$VERSION" onConclusion="none">SUN_LO_Component.pkg</pkg-ref>
+</installer-gui-script>
+EOF
+
+echo "[4/5] Building SUN_LO_macOS_Installer.pkg wizard..."
+pkgbuild \
+    --root "$STAGE_DIR" \
+    --scripts "$SCRIPTS_DIR" \
+    --identifier "com.sunlo.st1.pkg" \
+    --version "$VERSION" \
+    --install-location "/" \
+    "$COMPONENT_PKG"
+
+# Sign final product .pkg if a Developer ID Installer identity is supplied (optional)
+if [ -n "${DEVELOPER_ID_INSTALLER:-}" ]; then
+    productbuild \
+        --distribution "$RES_DIR/distribution.xml" \
+        --resources "$RES_DIR" \
+        --package-path "$OUT_DIR" \
+        --sign "$DEVELOPER_ID_INSTALLER" \
+        "$FINAL_PKG"
+else
+    productbuild \
+        --distribution "$RES_DIR/distribution.xml" \
+        --resources "$RES_DIR" \
+        --package-path "$OUT_DIR" \
+        "$FINAL_PKG"
+fi
+rm -f "$COMPONENT_PKG"
+
+# Optional Apple Notarization (auto-runs if Apple ID secrets are configured in GitHub Actions)
+if [ -n "${DEVELOPER_ID_INSTALLER:-}" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APPLE_APP_PASSWORD:-}" ] && [ -n "${APPLE_TEAM_ID:-}" ]; then
+    echo "  Submitting .pkg for Apple Notarization..."
+    xcrun notarytool submit "$FINAL_PKG" \
+        --apple-id "$APPLE_ID" \
+        --password "$APPLE_APP_PASSWORD" \
+        --team-id "$APPLE_TEAM_ID" \
+        --wait
+    xcrun stapler staple "$FINAL_PKG"
+fi
+
+echo "[5/5] Building SUN_LO_macOS_Prebuilt.zip fallback..."
+PRE_ZIP_DIR="$OUT_DIR/SUN_LO_macOS_Prebuilt"
+rm -rf "$PRE_ZIP_DIR"
+mkdir -p "$PRE_ZIP_DIR/prebuilt" "$PRE_ZIP_DIR/macos"
+ditto "$STAGE_DIR/Library/Audio/Plug-Ins/VST3/SUN LO.vst3" "$PRE_ZIP_DIR/prebuilt/SUN LO.vst3"
+ditto "$STAGE_DIR/Library/Audio/Plug-Ins/Components/SUN LO.component" "$PRE_ZIP_DIR/prebuilt/SUN LO.component"
+ditto "$STAGE_DIR/Applications/SUN LO.app" "$PRE_ZIP_DIR/prebuilt/SUN LO.app"
+rsync -a \
+    --exclude 'bin/node-*' \
+    --exclude 'bin/cloudflared-*' \
+    --exclude '*.exe' \
+    --exclude '.env' \
+    --exclude 'public_tunnel_url.txt' \
+    "$STAGE_SVR/" "$PRE_ZIP_DIR/server/"
+cp "$ROOT_DIR/CMakeLists.txt" "$PRE_ZIP_DIR/CMakeLists.txt"
+cp "$ROOT_DIR/macos/build_macos.sh" "$PRE_ZIP_DIR/macos/build_macos.sh"
+cp "$ROOT_DIR/macos/INSTALL_MAC.command" "$PRE_ZIP_DIR/INSTALL_MAC.command"
+cp "$ROOT_DIR/macos/HOW_TO_INSTALL_MAC.txt" "$PRE_ZIP_DIR/HOW_TO_INSTALL_MAC.txt"
+chmod +x "$PRE_ZIP_DIR/macos/build_macos.sh" "$PRE_ZIP_DIR/INSTALL_MAC.command"
+(cd "$OUT_DIR" && ditto -c -k --sequesterRsrc --keepParent "SUN_LO_macOS_Prebuilt" "SUN_LO_macOS_Prebuilt.zip")
+
+echo "=== DONE ==="
+ls -lh "$FINAL_PKG" "$OUT_DIR/SUN_LO_macOS_Prebuilt.zip"

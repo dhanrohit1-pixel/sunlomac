@@ -1,0 +1,112 @@
+#!/bin/bash
+# ==============================================================================
+#   Install SUN LO (Model ST-1) — Translocation-Safe Native macOS Launcher
+# ==============================================================================
+
+SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
+APP_BUNDLE="$(cd "$SELF_DIR/../.." && pwd)"
+BUNDLE_PARENT="$(cd "$APP_BUNDLE/.." && pwd)"
+APP_PARENT_PARENT="$(cd "$BUNDLE_PARENT/.." 2>/dev/null && pwd || echo "")"
+
+# Clear quarantine from current folder when writable
+xattr -dr com.apple.quarantine "$BUNDLE_PARENT" >/dev/null 2>&1 || true
+
+is_valid_root() {
+    [ -n "$1" ] && [ -f "$1/CMakeLists.txt" ] && [ -f "$1/macos/build_macos.sh" ]
+}
+
+ROOT_DIR=""
+if is_valid_root "$BUNDLE_PARENT"; then
+    ROOT_DIR="$BUNDLE_PARENT"
+elif is_valid_root "$APP_PARENT_PARENT"; then
+    ROOT_DIR="$APP_PARENT_PARENT"
+else
+    # Handle macOS App Translocation (/private/var/folders/.../AppTranslocation/...)
+    for candidate in \
+        "$HOME/Downloads/SUN_LO_macOS" \
+        "$HOME/Desktop/SUN_LO_macOS" \
+        "$HOME/Downloads/SUN_LO_v2.0_Final" \
+        "$HOME/Desktop/SUN_LO_v2.0_Final" \
+        "$HOME/Downloads/SUN_LO_Bundle" \
+        "$HOME/Desktop/SUN_LO_Bundle"; do
+        if is_valid_root "$candidate"; then
+            ROOT_DIR="$candidate"
+            break
+        fi
+    done
+
+    if [ -z "$ROOT_DIR" ]; then
+        FOUND_BUILD=$(find "$HOME/Downloads" "$HOME/Desktop" "$HOME/Documents" -maxdepth 4 -name "build_macos.sh" 2>/dev/null | head -n 1)
+        if [ -n "$FOUND_BUILD" ]; then
+            CAND="$(cd "$(dirname "$FOUND_BUILD")/.." 2>/dev/null && pwd)"
+            if is_valid_root "$CAND"; then
+                ROOT_DIR="$CAND"
+            fi
+        fi
+    fi
+
+    if [ -z "$ROOT_DIR" ]; then
+        PICKED=$(osascript -e 'try
+            POSIX path of (choose folder with prompt "Locate your extracted SUN_LO_macOS folder (containing CMakeLists.txt):")
+        on error
+            ""
+        end try' 2>/dev/null || echo "")
+        PICKED="${PICKED%/}"
+        if is_valid_root "$PICKED"; then
+            ROOT_DIR="$PICKED"
+        fi
+    fi
+fi
+
+if [ -z "$ROOT_DIR" ]; then
+    osascript -e 'display alert "Installation Folder Not Found" message "Could not find the extracted SUN LO folder. Please open Terminal and paste the 1-line command from HOW_TO_INSTALL_MAC.txt." as critical' 2>/dev/null || true
+    exit 1
+fi
+
+INSTALL_SCRIPT="$ROOT_DIR/macos/build_macos.sh"
+
+# Show confirmation dialog
+ACTION=$(osascript << 'EOF' 2>/dev/null || echo "Install"
+set dialogResult to display dialog "SUN LO (Model ST-1) Master Broadcaster\n\nClick 'Install' to set up SUN LO for:\n• Logic Pro (Audio Unit .component)\n• Ableton Live (VST3 / AU)\n• FL Studio Mac (VST3 / AU)\n• Studio One (VST3 / AU)\n• Standalone App (SUN LO.app)" with title "SUN LO — macOS Installer" buttons {"Cancel", "Install"} default button "Install" with icon note
+return button returned of dialogResult
+EOF
+)
+
+if [ "$ACTION" != "Install" ]; then
+    exit 0
+fi
+
+# Strip quarantine recursively on real root & run in user-owned Terminal runner (avoids /tmp & TCC collisions)
+xattr -cr "$ROOT_DIR" >/dev/null 2>&1 || true
+chmod +x "$INSTALL_SCRIPT" >/dev/null 2>&1 || true
+
+LOG_DIR="$HOME/Library/Logs"
+LOG_FILE="$LOG_DIR/SUN_LO_Install.log"
+mkdir -p "$LOG_DIR" >/dev/null 2>&1 || true
+
+RUNNER_CMD="$(mktemp "${TMPDIR:-/tmp}/sunlo_install_run.XXXXXX.command")"
+cat > "$RUNNER_CMD" << EOF
+#!/bin/bash
+clear
+xattr -cr "$ROOT_DIR" >/dev/null 2>&1 || true
+chmod +x "$INSTALL_SCRIPT" >/dev/null 2>&1 || true
+bash "$INSTALL_SCRIPT" 2>&1 | tee "$LOG_FILE"
+STATUS=\${PIPESTATUS[0]}
+echo ""
+if [ \$STATUS -ne 0 ]; then
+    echo "Installation stopped (exit code \$STATUS). Full log: $LOG_FILE"
+fi
+if [ -t 0 ]; then
+    read -r -p "Press [Return] key to close this window..."
+fi
+rm -f "$RUNNER_CMD" >/dev/null 2>&1 || true
+EOF
+chmod +x "$RUNNER_CMD"
+xattr -d com.apple.quarantine "$RUNNER_CMD" >/dev/null 2>&1 || true
+
+if ! open -a Terminal "$RUNNER_CMD" 2>/dev/null; then
+    osascript -e "tell application \"Terminal\"
+        activate
+        do script \"bash '$INSTALL_SCRIPT' 2>&1 | tee '$LOG_FILE'\"
+    end tell" 2>/dev/null || true
+fi

@@ -1,0 +1,57 @@
+======================================================================
+  SUN LO (Model ST-1) — EASIEST MACOS INSTALLATION (M1–M5 & Intel)
+======================================================================
+
+Compatible with:
+• Apple Silicon (M5, M5 Pro, M4, M3, M2, M1) & Intel Macs
+• Logic Pro (AU .component), Ableton Live, FL Studio Mac, Studio One
+• Standalone macOS App (SUN LO.app)
+
+----------------------------------------------------------------------
+EASIEST METHOD (100% RELIABLE — WORKS ON MACOS SEQUOIA & TAHOE!)
+----------------------------------------------------------------------
+Because macOS Sequoia blocks unsigned downloaded apps & .command files,
+pasting one single command in Terminal skips all Gatekeeper popups:
+
+1. Unzip SUN_LO_macOS.zip (so "SUN_LO_macOS" is in your Downloads folder).
+2. Press Cmd + Space, type "Terminal", and press Return.
+3. Paste this exact line and press Return:
+
+   xattr -cr ~/Downloads/SUN_LO_macOS && bash ~/Downloads/SUN_LO_macOS/INSTALL_MAC.command
+
+   (If you unzipped it to Desktop instead, replace "Downloads" with "Desktop".)
+
+4. Sit back! If Apple asks to install Command Line Developer Tools
+   (one-time popup on a fresh Mac), click "Install" — the installer
+   WAITS automatically and finishes installing SUN LO as soon as it's done!
+
+----------------------------------------------------------------------
+ALTERNATIVE (WITHOUT TERMINAL COMMAND)
+----------------------------------------------------------------------
+1. Double-click "INSTALL_MAC.command" (or "Install SUN LO.app").
+2. If macOS says "Not Opened", open System Settings > Privacy & Security,
+   scroll down, and click "Open Anyway".
+3. Open it again and wait until it prints "INSTALLATION COMPLETE!".
+
+----------------------------------------------------------------------
+WHERE TO FIND SUN LO IN YOUR DAW
+----------------------------------------------------------------------
+• Ableton Live:    1. Open Settings / Preferences > Plug-Ins
+                   2. Turn ON "Use Audio Units v2" AND
+                      "Use VST3 Plug-In System Folders"
+                   3. Hold Option (⌥) and click "Rescan"
+                   4. Find SUN LO under:
+                      Plug-Ins > VST3 > Sun Lo > SUN LO
+                      or Plug-Ins > Audio Units > Sun Lo > SUN LO
+• Logic Pro:       Audio FX > AU Plugins > Sun Lo > SUN LO
+• FL Studio Mac:   Options > Manage Plugins > Find Installed Plugins
+• Studio One:      Effects > Sun Lo > SUN LO
+• Standalone App:  Applications > SUN LO.app
+
+----------------------------------------------------------------------
+NEED HELP?
+----------------------------------------------------------------------
+Every install writes a complete log to:
+  ~/Library/Logs/SUN_LO_Install.log
+Send that file if anything stops!
+======================================================================

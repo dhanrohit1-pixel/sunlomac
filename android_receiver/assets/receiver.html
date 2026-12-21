@@ -1,0 +1,489 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=3.0, user-scalable=yes, viewport-fit=cover">
+  <title>SUN LO (ST-1) - Studio Mastering Reciever</title>
+
+  <!-- iOS & Mobile Web App PWA Metadata -->
+  <meta name="apple-mobile-web-app-capable" content="yes">
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+  <meta name="apple-mobile-web-app-title" content="SUN LO RX">
+  <meta name="theme-color" content="#1a1c22">
+  <link rel="apple-touch-icon" href="/icon.svg">
+  <link rel="manifest" href="/manifest.json">
+  <link rel="icon" type="image/svg+xml" href="/icon.svg">
+
+  <link rel="stylesheet" href="style.css">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700;800;900&family=Barlow+Semi+Condensed:wght@600;700;800&family=Michroma&family=Share+Tech+Mono&display=swap" rel="stylesheet">
+</head>
+<body class="studio-body">
+
+  <!-- Reusable Photorealistic 12-Flute Scalloped Knob Geometry (Neve Console Reference) -->
+  <svg style="position: absolute; width: 0; height: 0; pointer-events: none;" aria-hidden="true">
+    <defs>
+      <clipPath id="scallop12Flutes" clipPathUnits="objectBoundingBox">
+        <path d="M 0.4016 0.1329 Q 0.5000 0.0400 0.5984 0.1329 Q 0.7300 0.1016 0.7687 0.2313 Q 0.8984 0.2700 0.8671 0.4016 Q 0.9600 0.5000 0.8671 0.5984 Q 0.8984 0.7300 0.7687 0.7687 Q 0.7300 0.8984 0.5984 0.8671 Q 0.5000 0.9600 0.4016 0.8671 Q 0.2700 0.8984 0.2313 0.7687 Q 0.1016 0.7300 0.1329 0.5984 Q 0.0400 0.5000 0.1329 0.4016 Q 0.1016 0.2700 0.2313 0.2313 Q 0.2700 0.1016 0.4016 0.1329 Z" />
+      </clipPath>
+    </defs>
+  </svg>
+
+  <!-- Main Rack Console Chassis (Edge-to-Edge Brushed Aluminum Hardware) -->
+  <main class="console-chassis" id="consoleChassis">
+
+    <!-- Brushed Aluminum Faceplate Body (Fills 100% of Window, Zero Black Margins) -->
+    <div class="chassis-faceplate">
+
+      <!-- Milled Dark Top Header -->
+      <header class="console-top-bar">
+        <div class="top-bar-left">
+          <!-- Vintage Incandescent 'SESSION LIVE' Studio Light Box (ON AIR Style) -->
+          <div class="session-live-lightbox" id="sessionLiveLightbox" title="Vintage Incandescent Studio Session Indicator">
+            <div class="session-box-frame">
+              <div class="session-box-lens" id="sessionBoxLens">
+                <span class="session-light-text">SESSION LIVE</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- Center Stream Scaling Control (Percentage-wise scaling only for Stream UI) -->
+        <div class="top-bar-center stream-scaling-bar">
+          <span class="scale-label">UI SCALE:</span>
+          <button class="scale-step-btn" id="btnScaleDown" title="Zoom Out (-10%)">&minus;</button>
+          <span class="scale-readout" id="streamScaleReadout">100%</span>
+          <button class="scale-step-btn" id="btnScaleUp" title="Zoom In (+10%)">&plus;</button>
+          <button class="scale-step-btn reset-btn" id="btnScaleReset" title="Reset to 100% Fit">100%</button>
+        </div>
+
+        <div class="top-bar-right">
+          <div class="live-status-pill">
+            <span class="rack-status-dot" id="rackStatusDot"></span>
+            <span class="status-badge" id="broadcastBadge">STANDBY</span>
+          </div>
+          <span class="sample-rate-tag" id="sampleRateTag">48.0 kHz | 24-BIT LOSSLESS</span>
+        </div>
+      </header>
+
+      <!-- Mobile Section Navigation (Auto-activates on mobile screens) -->
+      <nav class="mobile-section-nav" id="mobileSectionNav">
+        <button class="mobile-nav-btn active" data-target="all">ALL MODULES</button>
+        <button class="mobile-nav-btn" data-target="moduleCenter">METER &amp; MASTER</button>
+        <button class="mobile-nav-btn" data-target="moduleInput">INPUT PREAMP</button>
+        <button class="mobile-nav-btn" data-target="moduleRight">SESSION &amp; LINK</button>
+      </nav>
+
+      <!-- Three Modular Milled Brushed Metallic Hardware Bays -->
+      <div class="console-modules-container">
+
+        <!-- ================================================================
+             MODULE 1: INPUT PREAMP & TONE SECTION (Left Module)
+             Brushed aluminum panel with Blue, Amber, and Steel anodized knobs,
+             Neve-style tactile push buttons, and Snap Default button
+             ================================================================ -->
+        <section class="console-module module-brushed-metal module-input" id="moduleInput">
+          <div class="panel-screw top-left"></div>
+          <div class="panel-screw top-right"></div>
+          <div class="panel-screw bottom-left"></div>
+          <div class="panel-screw bottom-right"></div>
+
+          <!-- Hand-Etched Industrial Metal Stamp Plate ("SUN LO" & "ST-1") -->
+          <div class="hand-etched-stamp-plate">
+            <div class="stamp-inner-recess">
+              <div class="stamp-screw top-left"></div>
+              <div class="stamp-screw top-right"></div>
+              <div class="stamp-brand-title">SUN LO</div>
+              <div class="stamp-model-tag">
+                <span class="stamp-rule"></span>
+                <span class="stamp-model-text">MODEL ST-1</span>
+                <span class="stamp-rule"></span>
+              </div>
+              <div class="stamp-subtitle">STUDIO MASTER RECIEVER</div>
+              <div class="stamp-screw bottom-left"></div>
+              <div class="stamp-screw bottom-right"></div>
+            </div>
+          </div>
+
+          <div class="module-title-header">
+            <span class="module-heading">INPUT &amp; PREAMP SECTION</span>
+          </div>
+
+          <!-- Upper Knobs Row (2 Photorealistic Fluted Knobs: Low Cut & Buffer) -->
+          <div class="knob-row upper-row two-knob-row">
+            <!-- Knob 1: Blue Fluted Low Cut High-Pass Filter -->
+            <div class="knob-cell">
+              <span class="knob-caption-top">LOW CUT</span>
+              <div class="knob-dial-frame">
+                <svg class="radial-ticks-svg" viewBox="0 0 100 100">
+                  <text x="18" y="80" class="tick-label">20</text>
+                  <text x="10" y="52" class="tick-label">80</text>
+                  <text x="50" y="16" class="tick-label">160</text>
+                  <text x="86" y="52" class="tick-label">300</text>
+                  <text x="78" y="80" class="tick-label">400</text>
+                </svg>
+                <div class="knob-static-base fluted-base">
+                  <div class="vintage-fluted-knob knob-fluted-blue" id="knobLowCut" data-val="20" title="High-Pass Low Cut Filter (20-400 Hz) [Double-click to reset]">
+                    <div class="fluted-skirt-ring"></div>
+                    <div class="fluted-inner-dish"></div>
+                    <div class="fluted-center-cap"></div>
+                    <div class="knob-pointer-line"></div>
+                  </div>
+                </div>
+              </div>
+              <span class="knob-value-readout" id="valLowCut">FLAT</span>
+            </div>
+
+            <!-- Knob 2: Silver Fluted Adaptive Jitter Buffer -->
+            <div class="knob-cell">
+              <span class="knob-caption-top">BUFFER</span>
+              <div class="knob-dial-frame">
+                <svg class="radial-ticks-svg" viewBox="0 0 100 100">
+                  <text x="18" y="80" class="tick-label">20</text>
+                  <text x="10" y="52" class="tick-label">50</text>
+                  <text x="50" y="16" class="tick-label">100</text>
+                  <text x="86" y="52" class="tick-label">250</text>
+                  <text x="78" y="80" class="tick-label">500</text>
+                </svg>
+                <div class="knob-static-base fluted-base">
+                  <div class="vintage-fluted-knob knob-fluted-silver" id="knobBuffer" data-val="100" title="Adaptive Receiver Buffer (20-500 ms) [Double-click to reset]">
+                    <div class="fluted-skirt-ring"></div>
+                    <div class="fluted-inner-dish"></div>
+                    <div class="fluted-center-cap"></div>
+                    <div class="knob-pointer-line"></div>
+                  </div>
+                </div>
+              </div>
+              <span class="knob-value-readout" id="valBuffer">100 ms</span>
+            </div>
+          </div>
+
+          <!-- Lower Knobs Row (2 Photorealistic Fluted Knobs: Air Tone & Balance) -->
+          <div class="knob-row lower-row two-knob-row">
+            <!-- Knob 3: Red Fluted Air Band Tone EQ -->
+            <div class="knob-cell">
+              <span class="knob-caption-top">AIR TONE</span>
+              <div class="knob-dial-frame">
+                <svg class="radial-ticks-svg" viewBox="0 0 100 100">
+                  <text x="18" y="80" class="tick-label">-6</text>
+                  <text x="10" y="52" class="tick-label">-3</text>
+                  <text x="50" y="16" class="tick-label">0</text>
+                  <text x="86" y="52" class="tick-label">+3</text>
+                  <text x="78" y="80" class="tick-label">+6</text>
+                </svg>
+                <div class="knob-static-base fluted-base">
+                  <div class="vintage-fluted-knob knob-fluted-red" id="knobAirTone" data-val="0.0" title="Air Band High Shelf EQ (-6 to +6 dB) [Double-click to reset]">
+                    <div class="fluted-skirt-ring"></div>
+                    <div class="fluted-inner-dish"></div>
+                    <div class="fluted-center-cap"></div>
+                    <div class="knob-pointer-line"></div>
+                  </div>
+                </div>
+              </div>
+              <span class="knob-value-readout" id="valAirTone">0.0 dB</span>
+            </div>
+
+            <!-- Knob 4: Dark Fluted Stereo Balance Pan -->
+            <div class="knob-cell">
+              <span class="knob-caption-top">BALANCE</span>
+              <div class="knob-dial-frame">
+                <svg class="radial-ticks-svg" viewBox="0 0 100 100">
+                  <text x="18" y="80" class="tick-label">L</text>
+                  <text x="10" y="52" class="tick-label">-50</text>
+                  <text x="50" y="16" class="tick-label">C</text>
+                  <text x="86" y="52" class="tick-label">+50</text>
+                  <text x="78" y="80" class="tick-label">R</text>
+                </svg>
+                <div class="knob-static-base fluted-base">
+                  <div class="vintage-fluted-knob knob-fluted-dark" id="knobPan" data-val="0.0" title="Stereo Balance Pan (Left to Right) [Double-click to reset]">
+                    <div class="fluted-skirt-ring"></div>
+                    <div class="fluted-inner-dish"></div>
+                    <div class="fluted-center-cap"></div>
+                    <div class="knob-pointer-line"></div>
+                  </div>
+                </div>
+              </div>
+              <span class="knob-value-readout" id="valPan">CENTER</span>
+            </div>
+          </div>
+
+          <!-- Bottom Button Row: Pad, Low Lag, Snap Default -->
+          <div class="button-strip-bottom">
+            <button class="tactile-btn" id="togglePad" title="Toggle -20dB Input Attenuation">
+              <span class="btn-led"></span>
+              <span class="btn-label">PAD -20</span>
+            </button>
+            <button class="tactile-btn active" id="toggleLowLatency" title="Lock Ultra-Low Jitter Buffer">
+              <span class="btn-led cyan"></span>
+              <span class="btn-label">LOW-LAG</span>
+            </button>
+            <button class="tactile-btn default-snap-btn" id="btnSnapDefaultPreamp" title="Snap All Knobs to Factory Defaults">
+              <span class="btn-led gold"></span>
+              <span class="btn-label">DEFAULT</span>
+            </button>
+          </div>
+        </section>
+
+        <!-- ================================================================
+             MODULE 2: VINTAGE ANALOG VU METER & MASTER OUTPUT (Center Module)
+             Warm tungsten incandescent illuminated meter face, ballistically
+             calibrated galvanometer needle, stream presets, and master rotaries
+             ================================================================ -->
+        <section class="console-module module-brushed-metal module-center" id="moduleCenter">
+          <div class="panel-screw top-left"></div>
+          <div class="panel-screw top-right"></div>
+          <div class="panel-screw bottom-left"></div>
+          <div class="panel-screw bottom-right"></div>
+
+          <!-- Iconic Arched Vintage Analog VU Meter -->
+          <div class="vu-meter-enclosure">
+            <div class="meter-bezel-frame">
+              <div class="meter-face-tungsten">
+                <svg class="vu-scale-svg" viewBox="0 0 320 130">
+                  <defs>
+                    <radialGradient id="lampGlow" cx="50%" cy="100%" r="90%">
+                      <stop offset="0%" stop-color="#fffde8" stop-opacity="0.9" />
+                      <stop offset="50%" stop-color="#fdf6dc" stop-opacity="0.6" />
+                      <stop offset="100%" stop-color="#faeed1" stop-opacity="0.2" />
+                    </radialGradient>
+                  </defs>
+                  <rect x="0" y="0" width="320" height="130" fill="url(#lampGlow)" />
+
+                  <!-- Wide Panoramic Concentric Scale Arcs (R = 132, concentric at 160, 152) -->
+                  <path d="M 43.5 90.0 A 132 132 0 0 1 200.8 26.5" fill="none" stroke="#222222" stroke-width="2.6" stroke-linecap="round" />
+                  <path d="M 200.8 26.5 A 132 132 0 0 1 258.1 63.7" fill="none" stroke="#dc2626" stroke-width="3.6" stroke-linecap="round" />
+
+                  <!-- Decibel Scale Numbers Spread Wide Across the Whole Screen with End Padding -->
+                  <text x="62.9" y="104.4" class="vu-num bold" text-anchor="middle">-20</text>
+                  <text x="92.3" y="69.3" class="vu-num bold" text-anchor="middle">-10</text>
+                  <text x="111.8" y="57.1" class="vu-num bold" text-anchor="middle">-7</text>
+                  <text x="131.5" y="49.7" class="vu-num bold" text-anchor="middle">-5</text>
+                  <text x="154.2" y="46.2" class="vu-num bold" text-anchor="middle">-3</text>
+                  <text x="194.0" y="51.4" class="vu-num red bold" text-anchor="middle">0</text>
+                  <text x="241.7" y="82.4" class="vu-num red bold" text-anchor="middle">+3</text>
+
+                  <!-- Precision Concentric Tick Marks Spanning the Full Arc -->
+                  <line x1="52.3" y1="94.7" x2="40.8" y2="88.6" stroke="#222222" stroke-width="2.4" stroke-linecap="round" />
+                  <line x1="66.5" y1="73.6" x2="58.9" y2="67.2" stroke="#222222" stroke-width="1.2" stroke-linecap="round" />
+                  <line x1="84.9" y1="55.9" x2="76.9" y2="45.6" stroke="#222222" stroke-width="2.4" stroke-linecap="round" />
+                  <line x1="106.5" y1="42.3" x2="100.8" y2="30.7" stroke="#222222" stroke-width="2.4" stroke-linecap="round" />
+                  <line x1="128.4" y1="34.2" x2="125.1" y2="21.6" stroke="#222222" stroke-width="2.4" stroke-linecap="round" />
+                  <line x1="153.6" y1="30.2" x2="152.9" y2="17.2" stroke="#222222" stroke-width="2.4" stroke-linecap="round" />
+                  <line x1="168.5" y1="30.3" x2="169.2" y2="20.3" stroke="#222222" stroke-width="1.2" stroke-linecap="round" />
+                  <line x1="183.3" y1="32.2" x2="185.2" y2="22.4" stroke="#222222" stroke-width="1.2" stroke-linecap="round" />
+                  <line x1="197.7" y1="36.0" x2="201.7" y2="23.6" stroke="#dc2626" stroke-width="2.4" stroke-linecap="round" />
+                  <line x1="217.3" y1="44.3" x2="222.0" y2="35.5" stroke="#dc2626" stroke-width="1.2" stroke-linecap="round" />
+                  <line x1="235.1" y1="55.9" x2="241.3" y2="48.0" stroke="#dc2626" stroke-width="1.2" stroke-linecap="round" />
+                  <line x1="250.7" y1="70.4" x2="260.3" y2="61.7" stroke="#dc2626" stroke-width="2.4" stroke-linecap="round" />
+
+                  <!-- Vintage Brand Stamp -->
+                  <text x="160" y="104" class="vu-brand">SUN LO // MODEL RX-1</text>
+                  <text x="160" y="118" class="vu-sub-brand">STUDIO MASTER RECIEVER</text>
+
+                  <!-- Left and Right Needle Elements (Full Sweep Pivot at 160, 152) -->
+                  <line id="needleLeft" x1="160" y1="152" x2="160" y2="24" stroke="#111111" stroke-width="1.8" stroke-linecap="round" />
+                  <line id="needleRight" x1="160" y1="152" x2="160" y2="24" stroke="#1d4ed8" stroke-width="1.5" stroke-linecap="round" />
+                  <circle cx="160" cy="152" r="15" fill="#1e2024" stroke="#444" stroke-width="2" />
+                </svg>
+              </div>
+            </div>
+          </div>
+
+          <!-- STREAM QUALITY SECTION (Clean, Uncluttered Milled Tactile Strip) -->
+          <div class="preset-matrix-container">
+            <div class="matrix-title-bar">
+              <span class="matrix-title">STREAM QUALITY</span>
+            </div>
+
+            <!-- Sleek Horizontal Tactile Preset Push Buttons -->
+            <div class="stream-presets-grid">
+              <!-- Preset 1: REALTIME Lossless -->
+              <button class="preset-tile-btn active" id="pillWs" data-engine="realtime" title="Real-Time Lossless Audio (Sub-40ms Monitoring)">
+                <div class="preset-tile-inner">
+                  <span class="preset-led"></span>
+                  <span class="preset-tile-name">REALTIME</span>
+                  <span class="preset-tile-badge">LOSSLESS</span>
+                </div>
+              </button>
+
+              <!-- Preset 2: 320K HQ -->
+              <button class="preset-tile-btn" id="pill320k" data-engine="320k" title="Studio 320k High-Fidelity Streaming">
+                <div class="preset-tile-inner">
+                  <span class="preset-led"></span>
+                  <span class="preset-tile-name">320K</span>
+                  <span class="preset-tile-badge">STUDIO HQ</span>
+                </div>
+              </button>
+
+              <!-- Preset 3: 128K Fast Stream -->
+              <button class="preset-tile-btn" id="pill128k" data-engine="128k" title="128k Bandwidth-Friendly Fast Stream">
+                <div class="preset-tile-inner">
+                  <span class="preset-led"></span>
+                  <span class="preset-tile-name">128K</span>
+                  <span class="preset-tile-badge">FAST ECO</span>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <!-- Bottom Master Output Section (Prominent Center Broadcast Level Knob) -->
+          <div class="center-bottom-controls solo-master-control">
+            <!-- Center: Prominent Large Red Fluted Knob (Broadcast Level) -->
+            <div class="knob-cell master-center-cell">
+              <span class="knob-caption-top bold">MONITOR LEVEL</span>
+              <div class="knob-static-base master fluted-base">
+                <div class="vintage-fluted-knob master-fluted-red" id="trackReturn" data-val="0.75" title="Master Monitor Level (-oo to +10 dB) [Double-click to reset]">
+                  <div class="fluted-skirt-ring"></div>
+                  <div class="fluted-inner-dish"></div>
+                  <div class="fluted-center-cap"></div>
+                  <div class="red-pointer-line" id="capReturn"></div>
+                </div>
+              </div>
+              <span class="knob-value-readout bold" id="valFaderLevel">0.0 dB</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- ================================================================
+             MODULE 3: DAW SESSION & BROADCAST TRANSMITTER (Right Module)
+             High-contrast OLED session telemetry, real-time live link generator,
+             studio monitor controls (Mute L/R, Mono, Snap)
+             ================================================================ -->
+        <section class="console-module module-brushed-metal module-right" id="moduleRight">
+          <div class="panel-screw top-left"></div>
+          <div class="panel-screw top-right"></div>
+          <div class="panel-screw bottom-left"></div>
+          <div class="panel-screw bottom-right"></div>
+
+          <div class="module-title-header">
+            <span class="module-heading">DAW SESSION &amp; RECEIVER</span>
+          </div>
+
+          <!-- High-Contrast OLED Telemetry Display (Deep Blacks, Zero Light Bleed) -->
+          <div class="daw-session-display">
+            <!-- Row 1: Track Title & Sync Status LED -->
+            <div class="daw-display-row title-row">
+              <span class="daw-dot" id="dawSyncLed"></span>
+              <input type="text" class="daw-track-name" id="inputTrackName" value="WAITING FOR DAW STREAM..." readonly />
+            </div>
+
+            <!-- Row 2: Live Session Metrology Grid -->
+            <div class="daw-telemetry-grid">
+              <div class="telemetry-block" id="cardBpm">
+                <span class="telem-label">BPM</span>
+                <span class="telem-val" id="dawBpmText">--.-</span>
+              </div>
+              <div class="telemetry-block" id="cardMeter">
+                <span class="telem-label">METER</span>
+                <span class="telem-val" id="dawTimeSigText">4/4</span>
+              </div>
+              <div class="telemetry-block" id="cardTimecode">
+                <span class="telem-label">SMPTE</span>
+                <span class="telem-val" id="dawTimecodeText">00:00.0</span>
+              </div>
+              <div class="telemetry-block interactive" id="cardKey" title="Musical Key Signature (Click to cycle)">
+                <span class="telem-label">KEY</span>
+                <span class="telem-val accent" id="dawKeyText">NO INPUT</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Twin Warm Amber Nixie Tubes: Latency & Listener Counter -->
+          <div class="nixie-counters-container">
+            <div class="nixie-counter-card">
+              <span class="nixie-counter-label">PING LATENCY:</span>
+              <div class="nixie-tube-display"><span id="nixieLatency">24</span> <span style="font-size: 8px;">MS</span></div>
+            </div>
+            <div class="nixie-counter-card">
+              <span class="nixie-counter-label">PEERS:</span>
+              <div class="nixie-tube-display green" id="nixieListeners">1</div>
+            </div>
+          </div>
+
+          <!-- Live Transmission Status Box -->
+          <div class="tx-status-container">
+            <div class="tx-pulse-indicator">
+              <span class="pulse-beacon" id="livePulseDot"></span>
+              <span class="tx-badge">LIVE STREAM MONITOR</span>
+            </div>
+          </div>
+
+          <!-- Stream Link Bar & Prominent Glowing CONNECT Button -->
+          <div class="broadcast-share-section">
+            <span class="share-title">STREAM / SESSION ADDRESS:</span>
+            <div class="broadcast-link-bar">
+              <input type="text" class="stream-url-field" id="streamUrlField" placeholder="Paste session broadcast link..." />
+            </div>
+            <div class="receiver-connect-action-bar">
+              <button class="receiver-connect-btn" id="btnConnectStream" title="Connect to live broadcast stream and begin listening">
+                <div class="receiver-connect-lens" id="connectBoxLens">
+                  <span class="connect-light-text" id="connectBtnText">CONNECT</span>
+                </div>
+              </button>
+            </div>
+          </div>
+
+          <!-- Bottom Button Row: Mute L, Mute R, Mono, Phase Invert, Swap Channels -->
+          <div class="button-strip-bottom">
+            <button class="tactile-btn mute-btn" id="btnMuteL" title="Mute Left Channel">
+              <span class="btn-led red"></span>
+              <span class="btn-label">MUTE L</span>
+            </button>
+            <button class="tactile-btn mute-btn" id="btnMuteR" title="Mute Right Channel">
+              <span class="btn-led red"></span>
+              <span class="btn-label">MUTE R</span>
+            </button>
+            <button class="tactile-btn" id="btnQuickMono" title="Quick Mono Check">
+              <span class="btn-led"></span>
+              <span class="btn-label">MONO</span>
+            </button>
+            <button class="tactile-btn" id="togglePhaseRight" title="Invert 180° Stereo Phase">
+              <span class="btn-led"></span>
+              <span class="btn-label">PHASE</span>
+            </button>
+            <button class="tactile-btn swap-btn" id="btnSwapChannels" title="Swap Left and Right Stereo Channels">
+              <span class="btn-led amber"></span>
+              <span class="btn-label">SWAP</span>
+            </button>
+          </div>
+        </section>
+
+      </div> <!-- /console-modules-container -->
+
+      <!-- Bottom Chassis Status Footer -->
+      <footer class="console-footer">
+        <div class="footer-left">
+          <span class="sub-label">STATUS: RECEIVING LIVE</span>
+        </div>
+        <div class="footer-center">
+          <span class="footer-banner" id="bannerText">STUDIO QUALITY AUDIO &bull; ZERO-LOSS MONITORING</span>
+        </div>
+        <div class="footer-right">
+          <span class="footer-id">SUN LO // MODEL ST-1 MASTER RECIEVER</span>
+        </div>
+      </footer>
+
+    </div> <!-- /chassis-faceplate -->
+  </main>
+
+  <!-- Session Expired Hardware Overlay Modal (Direct body child for true viewport centering) -->
+  <div class="session-expired-overlay" id="sessionExpiredModal" style="display: none;">
+    <div class="session-expired-card">
+      <div class="expired-card-header">
+        <span class="expired-warning-icon">⚠</span>
+        <span class="expired-card-title">SESSION EXPIRED</span>
+      </div>
+      <div class="expired-card-body">
+        <p class="expired-msg-main" id="expiredMainText">This session has expired, please ask the host for a new link.</p>
+        <p class="expired-msg-sub">The broadcaster disconnected or removed the plugin from the master channel.</p>
+      </div>
+      <div class="expired-card-actions">
+        <button class="expired-dismiss-btn" id="btnDismissExpired">DISMISS</button>
+      </div>
+    </div>
+  </div>
+
+  <script src="receiver.js"></script>
+</body>
+</html>

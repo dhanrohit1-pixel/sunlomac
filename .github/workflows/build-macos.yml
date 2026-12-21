@@ -1,0 +1,44 @@
+name: Build macOS Universal Installer (.pkg)
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+
+jobs:
+  build-macos:
+    runs-on: macos-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build Universal macOS plugins & .pkg wizard
+        env:
+          DEVELOPER_ID_INSTALLER: ${{ secrets.DEVELOPER_ID_INSTALLER }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_APP_PASSWORD: ${{ secrets.APPLE_APP_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          chmod +x macos/build_macos_pkg.sh
+          bash macos/build_macos_pkg.sh
+
+      - name: Validate Audio Unit with auval & inspect .pkg
+        run: |
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          ditto "dist/pkg-stage/Library/Audio/Plug-Ins/Components/SUN LO.component" "$HOME/Library/Audio/Plug-Ins/Components/SUN LO.component"
+          killall -9 AudioComponentRegistrar || true
+          sleep 1
+          auval -v aufx St1a SnLo
+          pkgutil --payload-files dist/SUN_LO_macOS_Installer.pkg | head -n 40
+
+      - name: Upload SUN_LO_macOS_Installer.pkg
+        uses: actions/upload-artifact@v4
+        with:
+          name: SUN_LO_macOS_Installer
+          path: |
+            dist/SUN_LO_macOS_Installer.pkg
+            dist/SUN_LO_macOS_Prebuilt.zip
+          retention-days: 90

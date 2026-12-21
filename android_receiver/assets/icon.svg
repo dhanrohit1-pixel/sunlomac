@@ -1,0 +1,76 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="woodGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#3b1f13"/>
+      <stop offset="50%" stop-color="#2a140b"/>
+      <stop offset="100%" stop-color="#140804"/>
+    </linearGradient>
+    <linearGradient id="goldGrad" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#fef08a"/>
+      <stop offset="50%" stop-color="#f59e0b"/>
+      <stop offset="100%" stop-color="#b45309"/>
+    </linearGradient>
+    <linearGradient id="faceGrad" x1="0%" y1="0%" x2="0%" y2="100%">
+      <stop offset="0%" stop-color="#221e18"/>
+      <stop offset="100%" stop-color="#110f0b"/>
+    </linearGradient>
+    <radialGradient id="lampGlow" cx="50%" cy="50%" r="50%">
+      <stop offset="0%" stop-color="#ff4444"/>
+      <stop offset="60%" stop-color="#b91c1c"/>
+      <stop offset="100%" stop-color="#450a0a"/>
+    </radialGradient>
+  </defs>
+
+  <!-- Outer Wood Cabinet -->
+  <rect x="16" y="16" width="480" height="480" rx="64" fill="url(#woodGrad)" stroke="#b45309" stroke-width="6"/>
+
+  <!-- Brass Trim -->
+  <rect x="36" y="36" width="440" height="440" rx="48" fill="none" stroke="#d4af37" stroke-width="4"/>
+
+  <!-- Faceplate -->
+  <rect x="48" y="48" width="416" height="416" rx="36" fill="url(#faceGrad)"/>
+
+  <!-- Pilot Light (Red Jewel) -->
+  <circle cx="410" cy="95" r="18" fill="url(#lampGlow)" stroke="#d4af37" stroke-width="3"/>
+  <circle cx="406" cy="91" r="5" fill="#ffffff" opacity="0.8"/>
+
+  <!-- Brand Title -->
+  <text x="256" y="105" text-anchor="middle" font-family="Georgia, serif" font-size="34" font-weight="bold" fill="url(#goldGrad)" letter-spacing="4">SUN BHAI</text>
+  <text x="256" y="128" text-anchor="middle" font-family="monospace" font-size="12" font-weight="bold" fill="#d97706" letter-spacing="2">LIVE STUDIO BROADCASTER</text>
+
+  <!-- Dual VU Meters Container -->
+  <!-- Left Meter -->
+  <rect x="74" y="150" width="168" height="130" rx="12" fill="#faf4e6" stroke="#b45309" stroke-width="3"/>
+  <path d="M 88 240 A 90 90 0 0 1 228 240" fill="none" stroke="#222222" stroke-width="3"/>
+  <path d="M 198 174 A 90 90 0 0 1 228 240" fill="none" stroke="#dc2626" stroke-width="4"/>
+  <line x1="158" y1="260" x2="190" y2="180" stroke="#dc2626" stroke-width="3"/>
+  <circle cx="158" cy="260" r="14" fill="#18181b"/>
+  <circle cx="158" cy="260" r="6" fill="#d4af37"/>
+  <text x="158" y="215" text-anchor="middle" font-family="Georgia, serif" font-size="14" font-weight="bold" fill="#78350f">CH 1</text>
+
+  <!-- Right Meter -->
+  <rect x="270" y="150" width="168" height="130" rx="12" fill="#faf4e6" stroke="#b45309" stroke-width="3"/>
+  <path d="M 284 240 A 90 90 0 0 1 424 240" fill="none" stroke="#222222" stroke-width="3"/>
+  <path d="M 394 174 A 90 90 0 0 1 424 240" fill="none" stroke="#dc2626" stroke-width="4"/>
+  <line x1="354" y1="260" x2="380" y2="185" stroke="#dc2626" stroke-width="3"/>
+  <circle cx="354" cy="260" r="14" fill="#18181b"/>
+  <circle cx="354" cy="260" r="6" fill="#d4af37"/>
+  <text x="354" y="215" text-anchor="middle" font-family="Georgia, serif" font-size="14" font-weight="bold" fill="#78350f">CH 2</text>
+
+  <!-- Radio Dial Glass -->
+  <rect x="74" y="300" width="364" height="60" rx="8" fill="#0a0805" stroke="#785718" stroke-width="2"/>
+  <line x1="84" y1="330" x2="428" y2="330" stroke="#523b12" stroke-width="1.5"/>
+  <text x="90" y="322" font-family="monospace" font-size="11" fill="#f59e0b">540  700  900  1200  1600 kHz</text>
+  <text x="90" y="348" font-family="monospace" font-size="11" fill="#fcd34d">88  92  96  100  104  108 MHz</text>
+  <!-- Orange Dial Needle -->
+  <line x1="280" y1="304" x2="280" y2="356" stroke="#ff5500" stroke-width="3"/>
+
+  <!-- Speaker Grille Lower Section -->
+  <g stroke="#3f311c" stroke-width="3">
+    <line x1="80" y1="385" x2="432" y2="385"/>
+    <line x1="80" y1="400" x2="432" y2="400"/>
+    <line x1="80" y1="415" x2="432" y2="415"/>
+    <line x1="80" y1="430" x2="432" y2="430"/>
+    <line x1="80" y1="445" x2="432" y2="445"/>
+  </g>
+</svg>
