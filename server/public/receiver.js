@@ -20,8 +20,15 @@
   let currentSessionId = new URLSearchParams(window.location.search).get('session') || '';
   let sessionIsExpired = false;
 
+  const isRemoteHost = (() => {
+    const h = (typeof window !== 'undefined' && window.location && window.location.hostname) || '';
+    if (!h) return false;
+    return !(h === '127.0.0.1' || h === 'localhost' || /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(h));
+  })();
+
   let audioTier = 'realtime'; // 'realtime' (<40ms Lossless), '320k' (Studio HQ), '128k' (Fast Eco)
-  let jitterBufferMs = 100;
+  let jitterBufferMs = isRemoteHost ? 260 : 100;
+  let workletStats = { bufMs: 0, underruns: 0, targetMs: jitterBufferMs };
   let isMonoCheck = false;
   let isPhaseInverted = false;
   let isSwapChannels = false;
@@ -95,9 +102,15 @@
         this.phase = 0;
         this.playing = false;
         this.fadeGain = 0;
-        this.targetFrames = 4800; // 100ms @ 48kHz
+        this.lastOutL = 0;
+        this.lastOutR = 0;
         this.inputSampleRate = 48000.0;
-        this.stepRatio = this.inputSampleRate / sampleRate;
+        this.baseRatio = this.inputSampleRate / sampleRate;
+        this.targetFrames = 12480; // 260ms @ 48kHz default (overridden by config)
+        this.adaptiveBonusFrames = 0;
+        this.underruns = 0;
+        this.stableBlocks = 0;
+        this.statsCounter = 0;
         this.muteL = false;
         this.muteR = false;
         this.monoCheck = false;
@@ -111,14 +124,15 @@
             if (typeof d.inputSampleRate === 'number' && d.inputSampleRate >= 8000 && d.inputSampleRate <= 192000) {
               if (this.inputSampleRate !== d.inputSampleRate) {
                 this.inputSampleRate = d.inputSampleRate;
-                this.stepRatio = this.inputSampleRate / sampleRate;
+                this.baseRatio = this.inputSampleRate / sampleRate;
                 this.phase = 0;
+                this.adaptiveBonusFrames = 0;
               }
             }
             if (typeof d.bufferMs === 'number') {
               this.targetFrames = Math.max(
-                Math.round(this.inputSampleRate * 0.03),
-                Math.min(Math.round(this.inputSampleRate * 0.60), Math.round((d.bufferMs / 1000.0) * this.inputSampleRate))
+                Math.round(this.inputSampleRate * 0.04),
+                Math.min(Math.round(this.inputSampleRate * 0.65), Math.round((d.bufferMs / 1000.0) * this.inputSampleRate))
               );
             }
             if (typeof d.muteL === 'boolean') this.muteL = d.muteL;
@@ -135,6 +149,11 @@
             this.phase = 0;
             this.playing = false;
             this.fadeGain = 0;
+            this.lastOutL = 0;
+            this.lastOutR = 0;
+            this.adaptiveBonusFrames = 0;
+            this.underruns = 0;
+            this.stableBlocks = 0;
             return;
           }
           if (d instanceof ArrayBuffer) {
@@ -142,10 +161,14 @@
             const frames = (int16.length >> 1);
             if (frames <= 0) return;
 
-            // Trim excess if network burst exceeds jitter ceiling
-            const maxAllowed = Math.max(this.targetFrames * 4, 14400);
-            if (this.avail + frames > this.cap - 256) {
-              const drop = (this.avail + frames) - this.targetFrames;
+            const effectiveTarget = Math.min(
+              Math.round(this.inputSampleRate * 0.85),
+              this.targetFrames + this.adaptiveBonusFrames
+            );
+            // Generous overflow ceiling so normal WAN bursts are absorbed smoothly by the PLL instead of cut!
+            const maxAllowed = Math.max(effectiveTarget * 3, Math.round(this.inputSampleRate * 1.1));
+            if (this.avail + frames > this.cap - 512) {
+              const drop = (this.avail + frames) - effectiveTarget;
               if (drop > 0 && drop < this.avail) {
                 this.readIdx = (this.readIdx + drop) % this.cap;
                 this.avail -= drop;
@@ -154,11 +177,13 @@
                 this.avail = 0;
               }
               this.phase = 0;
+              this.fadeGain = Math.min(this.fadeGain, 0.25);
             } else if (this.avail > maxAllowed) {
-              const trim = this.avail - this.targetFrames;
+              const trim = this.avail - effectiveTarget;
               this.readIdx = (this.readIdx + trim) % this.cap;
               this.avail -= trim;
               this.phase = 0;
+              this.fadeGain = Math.min(this.fadeGain, 0.25);
             }
 
             for (let i = 0; i < frames; i++) {
@@ -178,25 +203,69 @@
         const outR = out.length > 1 ? out[1] : outL;
         const n = outL.length;
 
-        const prefill = Math.min(this.cap - 1024, Math.max(Math.round(this.inputSampleRate * 0.02), this.targetFrames));
+        const maxBonus = Math.round(this.inputSampleRate * 0.32);
+        const effectiveTarget = Math.min(
+          Math.round(this.inputSampleRate * 0.85),
+          this.targetFrames + this.adaptiveBonusFrames
+        );
+
+        // Periodic health report (~2 Hz) back to UI
+        if (++this.statsCounter >= 188) {
+          this.statsCounter = 0;
+          try {
+            this.port.postMessage({
+              type: 'stats',
+              bufMs: Math.round((this.avail / this.inputSampleRate) * 1000),
+              targetMs: Math.round((effectiveTarget / this.inputSampleRate) * 1000),
+              underruns: this.underruns
+            });
+          } catch (_) {}
+        }
+
         if (!this.playing) {
+          const prefill = Math.min(this.cap - 1024, Math.max(Math.round(this.inputSampleRate * 0.04), effectiveTarget));
           if (this.avail >= prefill) {
             this.playing = true;
             this.fadeGain = 0;
+            this.stableBlocks = 0;
           } else {
-            outL.fill(0);
-            if (outR !== outL) outR.fill(0);
+            // Smooth decay to zero (prevents hard clicks during rebuffer)
+            for (let i = 0; i < n; i++) {
+              this.lastOutL *= 0.92;
+              this.lastOutR *= 0.92;
+              outL[i] = this.lastOutL;
+              if (outR !== outL) outR[i] = this.lastOutR;
+            }
             return true;
           }
         }
 
-        const ratio = this.stepRatio;
+        // Gentle adaptive micro-PLL (±0.28% max — completely pitch-transparent)
+        // keeps buffer centered at effectiveTarget so clock drift never causes underrun/overflow!
+        const err = (this.avail - effectiveTarget) / Math.max(1, effectiveTarget);
+        const pllTrim = Math.max(-0.0028, Math.min(0.0028, err * 0.0022));
+        const ratio = this.baseRatio * (1.0 + pllTrim);
+
+        // Slowly relax adaptive bonus back down after ~20s of glitch-free playback
+        if (++this.stableBlocks > 7500 && this.adaptiveBonusFrames > 0) {
+          this.stableBlocks = 0;
+          this.adaptiveBonusFrames = Math.max(0, this.adaptiveBonusFrames - Math.round(this.inputSampleRate * 0.02));
+        }
+
         for (let i = 0; i < n; i++) {
           if (this.avail <= 2) {
             this.playing = false;
             this.fadeGain = 0;
-            outL.fill(0, i);
-            if (outR !== outL) outR.fill(0, i);
+            this.underruns++;
+            this.stableBlocks = 0;
+            // Self-heal: widen jitter buffer by +60ms on underrun (up to +320ms bonus)
+            this.adaptiveBonusFrames = Math.min(maxBonus, this.adaptiveBonusFrames + Math.round(this.inputSampleRate * 0.06));
+            for (let j = i; j < n; j++) {
+              this.lastOutL *= 0.90;
+              this.lastOutR *= 0.90;
+              outL[j] = this.lastOutL;
+              if (outR !== outL) outR[j] = this.lastOutR;
+            }
             return true;
           }
 
@@ -213,11 +282,13 @@
           if (this.muteR) r = 0;
 
           if (this.fadeGain < 1.0) {
-            this.fadeGain = Math.min(1.0, this.fadeGain + 0.008);
+            this.fadeGain = Math.min(1.0, this.fadeGain + 0.004);
             l *= this.fadeGain;
             r *= this.fadeGain;
           }
 
+          this.lastOutL = l;
+          this.lastOutR = r;
           outL[i] = l;
           if (outR !== outL) outR[i] = r;
 
@@ -506,6 +577,11 @@
               numberOfOutputs: 1,
               outputChannelCount: [2]
             });
+            audioWorkletNode.port.onmessage = (ev) => {
+              if (ev && ev.data && ev.data.type === 'stats') {
+                workletStats = ev.data;
+              }
+            };
             audioWorkletNode.connect(inputTrimGain);
             audioWorkletReady = true;
             syncWorkletConfig();
@@ -794,8 +870,8 @@
           const idx = mp3AudioEl.buffered.length - 1;
           const start = mp3AudioEl.buffered.start(idx);
           const end = mp3AudioEl.buffered.end(idx);
-          if (!mp3AudioEl.paused && ((end - mp3AudioEl.currentTime) > 1.40 || mp3AudioEl.currentTime < start)) {
-            mp3AudioEl.currentTime = Math.max(start, end - 0.25);
+          if (!mp3AudioEl.paused && ((end - mp3AudioEl.currentTime) > 2.50 || mp3AudioEl.currentTime < start)) {
+            mp3AudioEl.currentTime = Math.max(start, end - 0.60);
           }
           const firstStart = mp3AudioEl.buffered.start(0);
           if ((mp3AudioEl.currentTime - firstStart) > 12.0) {
@@ -909,7 +985,10 @@
         ? 'AUDIO OFF'
         : (audioCtx.state === 'running' && audioUnlockedByUser ? 'AUDIO ON' : 'TAP CONNECT');
       const pktTag = audioPacketCount > 0 ? `PKTS:${audioPacketCount}` : (hostTcpLive ? 'NO AUDIO PKTS' : 'STANDBY');
-      footerStatusEl.textContent = `v2.2.0 • ${codecLabel} • ${pktTag} • ${ctxTag}`;
+      const bufTag = isPcmLikeTransport(activeTransport) && audioPacketCount > 0
+        ? ` • BUF:${workletStats.bufMs}/${workletStats.targetMs}ms U:${workletStats.underruns}`
+        : '';
+      footerStatusEl.textContent = `v2.3.0 • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 
@@ -1248,6 +1327,10 @@
               if (data.tier) applyTierFromRemote(data.tier, data.tierLabel);
               if (data.controlState) {
                 for (const k of Object.keys(data.controlState)) {
+                  // Do not let the host plugin's local LAN buffer default (100ms) shrink a remote WAN listener's jitter cushion
+                  if (k === 'bufferMs' && isRemoteHost && Number(data.controlState[k]) < 220) {
+                    continue;
+                  }
                   applyControlState(k, data.controlState[k]);
                 }
               }
@@ -1667,7 +1750,7 @@
     }
   }, 'lowCut');
 
-  const ctrlBuffer = bindRotaryKnob(knobBuffer, valBuffer, 20, 500, 100, (v) => `${Math.round(v)} ms`, (v) => {
+  const ctrlBuffer = bindRotaryKnob(knobBuffer, valBuffer, 20, 600, isRemoteHost ? 260 : 100, (v) => `${Math.round(v)} ms`, (v) => {
     jitterBufferMs = Math.round(v);
     syncWorkletConfig();
   }, 'bufferMs');

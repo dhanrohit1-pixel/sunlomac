@@ -35,7 +35,7 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '2.2.0';
+const SERVER_VERSION = '2.3.0';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
@@ -127,6 +127,10 @@ function createSession(sessionId) {
     wsPcmChunks: [],
     wsPcmBytes: 0,
     wsFlushTimer: null,
+    adpcmRemainder: Buffer.alloc(0),
+    adpcmBatchChunks: [],
+    adpcmBatchBytes: 0,
+    adpcmFlushTimer: null,
     totalBytesIngested: 0,
     controlState: {
       lowCut: 20,
@@ -235,8 +239,15 @@ function expireSession(sessionId) {
     clearTimeout(session.wsFlushTimer);
     session.wsFlushTimer = null;
   }
+  if (session.adpcmFlushTimer) {
+    clearTimeout(session.adpcmFlushTimer);
+    session.adpcmFlushTimer = null;
+  }
   session.wsPcmChunks = [];
   session.wsPcmBytes = 0;
+  session.adpcmBatchChunks = [];
+  session.adpcmBatchBytes = 0;
+  session.adpcmRemainder = Buffer.alloc(0);
 
   const expirePayload = JSON.stringify({
     type: 'session_expired',
@@ -833,44 +844,86 @@ const tcpServer = net.createServer((socket) => {
     session.wsPcmBytes = 0;
 
     if (session.wsClients.size > 0) {
-      let cachedAdpcmHq = null;
-      let cachedAdpcmEcoStereo = null;
-      let cachedAdpcmEcoMono = null;
-
       for (const ws of session.wsClients) {
         if (ws.isBroadcaster) continue;
         if (ws.readyState !== 1) continue;
-        // Skip pushing heavy 1,536 kbps raw PCM to clients using compressed MP3 or HTTP stream transport
-        if (ws.transport === 'ws_mp3' || ws.transport === 'http_mp3') continue;
-
-        if (ws.transport === 'ws_adpcm') {
-          if (ws.bufferedAmount > 160 * 1024) continue;
-          const hostHdr = String(ws.clientHost || '');
-          const isLhr = hostHdr.includes('.lhr.') || hostHdr.includes('localhost.run');
-          let packet = null;
-          if (isLhr) {
-            if (!cachedAdpcmEcoMono) cachedAdpcmEcoMono = encodeAdpcmPacket(session, payload, 'eco_mono');
-            packet = cachedAdpcmEcoMono;
-          } else if (ws.requestedTier === '128k') {
-            if (!cachedAdpcmEcoStereo) cachedAdpcmEcoStereo = encodeAdpcmPacket(session, payload, 'eco_stereo');
-            packet = cachedAdpcmEcoStereo;
-          } else {
-            if (!cachedAdpcmHq) cachedAdpcmHq = encodeAdpcmPacket(session, payload, 'hq_stereo');
-            packet = cachedAdpcmHq;
-          }
-          if (packet) {
-            try {
-              ws.send(packet, { binary: true });
-            } catch (_) {
-              session.wsClients.delete(ws);
-            }
-          }
-          continue;
-        }
-
+        // Raw PCM only — ws_adpcm has its own steady 40ms even-frame batcher below
+        if (ws.transport === 'ws_mp3' || ws.transport === 'http_mp3' || ws.transport === 'ws_adpcm') continue;
         if (ws.bufferedAmount > 384 * 1024) continue;
         try {
           ws.send(payload, { binary: true });
+        } catch (_) {
+          session.wsClients.delete(ws);
+        }
+      }
+    }
+  }
+
+  function flushAdpcmAudio(session) {
+    if (!session || session.adpcmBatchBytes <= 0) return;
+    if (session.adpcmFlushTimer) {
+      clearTimeout(session.adpcmFlushTimer);
+      session.adpcmFlushTimer = null;
+    }
+    let hasAdpcmClient = false;
+    for (const ws of session.wsClients) {
+      if (!ws.isBroadcaster && ws.readyState === 1 && ws.transport === 'ws_adpcm') {
+        hasAdpcmClient = true;
+        break;
+      }
+    }
+
+    let raw = session.adpcmBatchChunks.length === 1
+      ? session.adpcmBatchChunks[0]
+      : Buffer.concat(session.adpcmBatchChunks, session.adpcmBatchBytes);
+    session.adpcmBatchChunks = [];
+    session.adpcmBatchBytes = 0;
+
+    if (!hasAdpcmClient) {
+      session.adpcmRemainder = Buffer.alloc(0);
+      return;
+    }
+
+    if (session.adpcmRemainder && session.adpcmRemainder.length > 0) {
+      raw = Buffer.concat([session.adpcmRemainder, raw]);
+      session.adpcmRemainder = Buffer.alloc(0);
+    }
+
+    // Keep strict 8-byte (2 stereo frame) alignment so 2:1 downsampling (24kHz) never drops odd samples
+    const aligned8 = raw.length - (raw.length % 8);
+    if (aligned8 <= 0) {
+      session.adpcmRemainder = raw;
+      return;
+    }
+    if (raw.length > aligned8) {
+      session.adpcmRemainder = Buffer.from(raw.subarray(aligned8));
+      raw = raw.subarray(0, aligned8);
+    }
+
+    let cachedAdpcmHq = null;
+    let cachedAdpcmEcoStereo = null;
+    let cachedAdpcmEcoMono = null;
+
+    for (const ws of session.wsClients) {
+      if (ws.isBroadcaster || ws.readyState !== 1 || ws.transport !== 'ws_adpcm') continue;
+      // Allow up to 256KB in flight before dropping so brief WAN stalls queue into the receiver's adaptive buffer
+      if (ws.bufferedAmount > 256 * 1024) continue;
+      const hostHdr = String(ws.clientHost || '');
+      const isLhr = hostHdr.includes('.lhr.') || hostHdr.includes('localhost.run');
+      let packet = null;
+      if (isLhr) {
+        if (!cachedAdpcmEcoMono) cachedAdpcmEcoMono = encodeAdpcmPacket(session, raw, 'eco_mono');
+        packet = cachedAdpcmEcoMono;
+      } else if (ws.requestedTier === '128k') {
+        if (!cachedAdpcmEcoStereo) cachedAdpcmEcoStereo = encodeAdpcmPacket(session, raw, 'eco_stereo');
+        packet = cachedAdpcmEcoStereo;
+      } else {
+        if (!cachedAdpcmHq) cachedAdpcmHq = encodeAdpcmPacket(session, raw, 'hq_stereo');
+        packet = cachedAdpcmHq;
+      }
+      if (packet) {
+        try {
+          ws.send(packet, { binary: true });
         } catch (_) {
           session.wsClients.delete(ws);
         }
@@ -906,7 +959,7 @@ const tcpServer = net.createServer((socket) => {
       if (sR > session.broadcastPeakR) session.broadcastPeakR = sR;
     }
 
-    // 1. REALTIME PATH: Coalesce stereo s16le PCM to ~20ms (3840 bytes) frames to prevent WAN/TLS frame floods
+    // 1a. LOCAL LAN RAW PCM PATH: ~20ms (3840 bytes) frames
     session.wsPcmChunks.push(Buffer.from(alignedChunk));
     session.wsPcmBytes += alignedChunk.length;
     if (session.wsPcmBytes >= 3840) {
@@ -915,6 +968,17 @@ const tcpServer = net.createServer((socket) => {
       session.wsFlushTimer = setTimeout(() => {
         flushWsAudio(session);
       }, 20);
+    }
+
+    // 1b. REMOTE ADPCM PATH: Steady 40ms (7680 bytes = 1920 stereo frames) pacing cuts WAN frame rate in half
+    session.adpcmBatchChunks.push(Buffer.from(alignedChunk));
+    session.adpcmBatchBytes += alignedChunk.length;
+    if (session.adpcmBatchBytes >= 7680) {
+      flushAdpcmAudio(session);
+    } else if (!session.adpcmFlushTimer) {
+      session.adpcmFlushTimer = setTimeout(() => {
+        flushAdpcmAudio(session);
+      }, 40);
     }
 
     // 2. High-Frequency DAW Telemetry & VU Peak Broadcast (30 FPS)
