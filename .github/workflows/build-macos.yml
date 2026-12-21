@@ -36,14 +36,25 @@ jobs:
           chmod +x macos/build_macos_pkg.sh
           bash macos/build_macos_pkg.sh
 
-      - name: Validate Audio Unit with auval & inspect .pkg
+      - name: Validate Audio Unit with auval, ffmpeg/libopus & inspect .pkg
         run: |
           mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
           ditto "dist/pkg-stage/Library/Audio/Plug-Ins/Components/SUN LO.component" "$HOME/Library/Audio/Plug-Ins/Components/SUN LO.component"
           killall -9 AudioComponentRegistrar || true
           sleep 1
           auval -v aufx St1a SnLo
-          pkgutil --payload-files dist/SUN_LO_macOS_Installer.pkg | head -n 40
+          SVR_BIN="dist/pkg-stage/Library/Application Support/SUN LO/server/bin"
+          ls -lh "$SVR_BIN"
+          test -x "$SVR_BIN/ffmpeg-arm64"
+          test -x "$SVR_BIN/ffmpeg-x64"
+          file "$SVR_BIN/ffmpeg-arm64" "$SVR_BIN/ffmpeg-x64"
+          echo "Testing bundled ffmpeg-x64 real libopus & libmp3lame encode..."
+          OPUS_BYTES="$(head -c 19200 /dev/zero | "$SVR_BIN/ffmpeg-x64" -loglevel error -f s16le -ar 48000 -ac 2 -i pipe:0 -c:a libopus -b:a 96k -application lowdelay -frame_duration 20 -f ogg pipe:1 | wc -c | tr -d ' ')"
+          MP3_BYTES="$(head -c 19200 /dev/zero | "$SVR_BIN/ffmpeg-x64" -loglevel error -f s16le -ar 48000 -ac 2 -i pipe:0 -c:a libmp3lame -b:a 128k -f mp3 pipe:1 | wc -c | tr -d ' ')"
+          echo "  libopus probe bytes: $OPUS_BYTES | libmp3lame probe bytes: $MP3_BYTES"
+          test "$OPUS_BYTES" -gt 32
+          test "$MP3_BYTES" -gt 32
+          pkgutil --payload-files dist/SUN_LO_macOS_Installer.pkg | head -n 45
 
       - name: Upload SUN_LO_macOS_Installer.pkg
         uses: actions/upload-artifact@v4

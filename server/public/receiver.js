@@ -1141,7 +1141,7 @@
       const bufTag = isPcmLikeTransport(activeTransport) && audioPacketCount > 0
         ? ` • BUF:${workletStats.bufMs}/${workletStats.targetMs}ms U:${workletStats.underruns}`
         : '';
-      footerStatusEl.textContent = `v2.4.0 • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
+      footerStatusEl.textContent = `v2.5.0 • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 

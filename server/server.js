@@ -35,7 +35,7 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '2.4.0';
+const SERVER_VERSION = '2.5.0';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
@@ -53,7 +53,7 @@ let isShuttingDown = false;
 let preferredProvider = 'cloudflare'; // 'cloudflare' | 'lhr'
 let configuredPublicUrl = '';
 let configuredBackupUrl = '';
-const cfGraceUntil = Date.now() + 18000;
+const cfGraceUntil = Date.now() + 35000;
 let cfGraceTimer = null;
 
 const tunnelRoutes = {

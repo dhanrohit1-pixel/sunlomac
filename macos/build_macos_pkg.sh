@@ -19,7 +19,7 @@ RES_DIR="$ROOT_DIR/dist/pkg-resources"
 OUT_DIR="$ROOT_DIR/dist"
 COMPONENT_PKG="$OUT_DIR/SUN_LO_Component.pkg"
 FINAL_PKG="$OUT_DIR/SUN_LO_macOS_Installer.pkg"
-VERSION="2.4.0"
+VERSION="2.5.0"
 
 echo "=== Building SUN LO Universal macOS Installer (.pkg) v$VERSION ==="
 
@@ -137,21 +137,23 @@ fetch_cf_arch() {
 
 fetch_ffmpeg_arch() {
     local farch="$1"
-    local tmp_file
-    tmp_file="$(mktemp "${TMPDIR:-/tmp}/ffmpeg_${farch}.XXXXXX")"
+    local tmp_gz
+    local tmp_bin
+    tmp_gz="$(mktemp "${TMPDIR:-/tmp}/ffmpeg_${farch}.XXXXXX.gz")"
+    tmp_bin="$STAGE_SVR/bin/ffmpeg-${farch}"
     echo "  Fetching static ffmpeg (${farch})..."
-    if curl -fSL --retry 2 --max-time 120 -o "$tmp_file" "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/darwin-${farch}"; then
-        if [ -s "$tmp_file" ]; then
-            mv -f "$tmp_file" "$STAGE_SVR/bin/ffmpeg-${farch}"
-            chmod +x "$STAGE_SVR/bin/ffmpeg-${farch}"
-            codesign --force --sign - "$STAGE_SVR/bin/ffmpeg-${farch}" || true
-            echo "  Bundled static ffmpeg (${farch}): $(ls -lh "$STAGE_SVR/bin/ffmpeg-${farch}" | awk '{print $5}')"
-            return 0
-        fi
+    # NOTE: eugeneware/ffmpeg-static b6.1.1 asset names are ffmpeg-darwin-{arm64,x64}.gz (NOT darwin-{arch}!)
+    curl -fSL --retry 3 --max-time 180 -o "$tmp_gz" \
+        "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/ffmpeg-darwin-${farch}.gz"
+    gzip -dc "$tmp_gz" > "$tmp_bin"
+    rm -f "$tmp_gz"
+    if [ ! -s "$tmp_bin" ]; then
+        echo "ERROR: Decompressed ffmpeg (${farch}) is empty!"
+        exit 1
     fi
-    rm -f "$tmp_file"
-    echo "  WARN: Could not fetch static ffmpeg (${farch}) — built-in IMA ADPCM fallback will handle streaming."
-    return 0
+    chmod +x "$tmp_bin"
+    codesign --force --sign - "$tmp_bin"
+    echo "  Bundled static ffmpeg (${farch}): $(ls -lh "$tmp_bin" | awk '{print $5}') — $(file "$tmp_bin")"
 }
 
 fetch_node_arch "darwin-arm64"
