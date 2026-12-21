@@ -19,7 +19,7 @@ RES_DIR="$ROOT_DIR/dist/pkg-resources"
 OUT_DIR="$ROOT_DIR/dist"
 COMPONENT_PKG="$OUT_DIR/SUN_LO_Component.pkg"
 FINAL_PKG="$OUT_DIR/SUN_LO_macOS_Installer.pkg"
-VERSION="2.5.0"
+VERSION="2.6.0"
 
 echo "=== Building SUN LO Universal macOS Installer (.pkg) v$VERSION ==="
 
@@ -125,13 +125,17 @@ fetch_cf_arch() {
     local march="$1"
     local tmp
     tmp="$(mktemp -d "${TMPDIR:-/tmp}/cf_${march}.XXXXXX")"
-    if curl -fSL --retry 2 "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-${march}.tgz" | tar -xz -C "$tmp"; then
-        if [ -f "$tmp/cloudflared" ]; then
-            cp "$tmp/cloudflared" "$STAGE_SVR/bin/cloudflared-${march}"
-            chmod +x "$STAGE_SVR/bin/cloudflared-${march}"
-            codesign --force --sign - "$STAGE_SVR/bin/cloudflared-${march}"
-        fi
+    echo "  Fetching cloudflared (${march})..."
+    curl -fSL --retry 3 --max-time 120 "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-darwin-${march}.tgz" | tar -xz -C "$tmp"
+    if [ ! -s "$tmp/cloudflared" ]; then
+        echo "ERROR: Missing cloudflared binary for ${march}!"
+        rm -rf "$tmp"
+        exit 1
     fi
+    cp "$tmp/cloudflared" "$STAGE_SVR/bin/cloudflared-${march}"
+    chmod +x "$STAGE_SVR/bin/cloudflared-${march}"
+    codesign --force --sign - "$STAGE_SVR/bin/cloudflared-${march}"
+    echo "  Bundled cloudflared (${march}): $(ls -lh "$STAGE_SVR/bin/cloudflared-${march}" | awk '{print $5}') — $(file "$STAGE_SVR/bin/cloudflared-${march}")"
     rm -rf "$tmp"
 }
 

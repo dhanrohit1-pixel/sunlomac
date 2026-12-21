@@ -35,7 +35,7 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '2.5.0';
+const SERVER_VERSION = '2.6.0';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
@@ -53,7 +53,7 @@ let isShuttingDown = false;
 let preferredProvider = 'cloudflare'; // 'cloudflare' | 'lhr'
 let configuredPublicUrl = '';
 let configuredBackupUrl = '';
-const cfGraceUntil = Date.now() + 35000;
+const cfGraceUntil = Date.now() + 90000;
 let cfGraceTimer = null;
 
 const tunnelRoutes = {
@@ -62,6 +62,7 @@ const tunnelRoutes = {
     url: null,
     verified: false,
     status: 'initializing',
+    lastError: '',
     protocol: 'http2',
     proc: null,
     failCount: 0,
@@ -1857,6 +1858,8 @@ wss.on('connection', (ws, req) => {
     format: 's16le',
     ffmpegAvailable,
     opusAvailable,
+    cfStatus: tunnelRoutes.cloudflare.status,
+    cfError: tunnelRoutes.cloudflare.lastError || '',
     effectiveTransport: ws.transport,
     tier: session.streamTier,
     tierLabel: session.streamTier === 'realtime'
@@ -2175,6 +2178,11 @@ async function resolveTunnelIpv4Direct(hostname) {
     const gIps = await googleDnsResolver.resolve4(hostname);
     if (gIps && gIps.length > 0) return gIps[0];
   } catch (_) {}
+  // Fallback to OS DNS resolver in case ISP blocks direct UDP/53 queries to 1.1.1.1 / 8.8.8.8
+  try {
+    const res = await dns.promises.lookup(hostname, { family: 4 });
+    if (res && res.address) return res.address;
+  } catch (_) {}
   return null;
 }
 
@@ -2325,6 +2333,7 @@ async function verifyAndActivateRoute(routeKey, candidateUrl, gen, initialDelayM
         route.verified = true;
         route.resolvedIp = directIp;
         route.status = 'verified';
+        route.lastError = '';
         route.failCount = 0;
         console.log(`\n[Tunnel VERIFIED] ${route.name} passed DNS + HTTPS + WSS check (${directIp}): ${candidateUrl}`);
         recomputeActiveTunnels();
@@ -2341,6 +2350,7 @@ async function verifyAndActivateRoute(routeKey, candidateUrl, gen, initialDelayM
     console.warn(`[Tunnel Verify Failed] ${route.name} stage=${lastStage} (${candidateUrl}). Restarting route...`);
     route.verified = false;
     route.resolvedIp = null;
+    route.lastError = lastStage;
     route.status = 'error';
     recomputeActiveTunnels();
     if (routeKey === 'cloudflare') {
@@ -2507,6 +2517,7 @@ function startCloudflareTunnel() {
 
   if (!cfExe) {
     route.status = 'unavailable';
+    route.lastError = 'binary_missing';
     console.warn('[Cloudflare Tunnel] Binary not found locally. Using OpenSSH global tunnel.');
     recomputeActiveTunnels();
     return;
@@ -2554,6 +2565,7 @@ function startCloudflareTunnel() {
       console.warn('[Cloudflare Tunnel Warning]', err.message);
       if (route.gen === gen) {
         route.status = 'error';
+        route.lastError = (err && (err.code || err.message)) || 'spawn_error';
         route.proc = null;
         recomputeActiveTunnels();
       }
@@ -2570,6 +2582,7 @@ function startCloudflareTunnel() {
       console.log(`[Cloudflare Tunnel] Exited (${code})${sawRateLimit429 ? ' [429 rate-limit]' : ''}. Reconnecting in ${Math.round(delayMs / 1000)}s...`);
       route.verified = false;
       route.url = null;
+      route.lastError = sawRateLimit429 ? 'rate_limit_429' : `exit_${code}`;
       route.status = 'starting';
       recomputeActiveTunnels();
       route.restartTimer = setTimeout(startCloudflareTunnel, delayMs);
@@ -2740,6 +2753,8 @@ app.get('/api/public-url', (req, res) => {
     backupUrl: cleanBackup,
     hasTunnel,
     tunnelStatus: getTunnelStatusSummary(),
+    cfStatus: tunnelRoutes.cloudflare.status,
+    cfError: tunnelRoutes.cloudflare.lastError || '',
     activeProvider: cleanPrimary
       ? (cleanPrimary.includes('lhr.') ? 'localhost.run' : 'cloudflare')
       : null,
@@ -2779,6 +2794,8 @@ app.get('/health', (req, res) => {
     ffmpegAvailable,
     opusAvailable,
     tunnelStatus: getTunnelStatusSummary(),
+    cfStatus: tunnelRoutes.cloudflare.status,
+    cfError: tunnelRoutes.cloudflare.lastError || '',
     hasTunnel: Boolean(configuredPublicUrl),
     timestamp: new Date().toISOString()
   });

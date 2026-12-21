@@ -1288,9 +1288,14 @@
     if (tunnelStatusPill) {
       tunnelStatusPill.classList.remove('verified', 'error', 'connecting');
       if (hasVerifiedTunnel) {
-        const provLabel = data.activeProvider === 'localhost.run' ? 'SSH EDGE' : 'CLOUDFLARE';
-        tunnelStatusPill.textContent = `VERIFIED // ${provLabel}`;
-        tunnelStatusPill.classList.add('verified');
+        if (data.activeProvider === 'localhost.run') {
+          const cfReason = data.cfError ? ` CF:${data.cfError}` : (data.cfStatus ? ` CF:${data.cfStatus}` : '');
+          tunnelStatusPill.textContent = `SSH SLOW${cfReason}`;
+          tunnelStatusPill.classList.add('error');
+        } else {
+          tunnelStatusPill.textContent = 'VERIFIED // CLOUDFLARE';
+          tunnelStatusPill.classList.add('verified');
+        }
       } else if (data.tunnelStatus === 'error') {
         tunnelStatusPill.textContent = 'LOCAL WIFI ONLY';
         tunnelStatusPill.classList.add('error');

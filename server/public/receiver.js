@@ -27,7 +27,9 @@
   })();
 
   let audioTier = 'realtime'; // 'realtime' (<40ms Lossless), '320k' (Studio HQ), '128k' (Fast Eco)
-  let jitterBufferMs = isRemoteHost ? 140 : 80;
+  let jitterBufferMs = isRemoteHost ? 160 : 80;
+  let serverCfStatus = '';
+  let serverCfError = '';
   let workletStats = { bufMs: 0, underruns: 0, targetMs: jitterBufferMs };
   let isMonoCheck = false;
   let isPhaseInverted = false;
@@ -1141,7 +1143,12 @@
       const bufTag = isPcmLikeTransport(activeTransport) && audioPacketCount > 0
         ? ` • BUF:${workletStats.bufMs}/${workletStats.targetMs}ms U:${workletStats.underruns}`
         : '';
-      footerStatusEl.textContent = `v2.5.0 • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
+      const hostName = (window.location && window.location.hostname) || '';
+      const isLhrLink = hostName.includes('lhr.') || hostName.includes('localhost.run');
+      const routeTag = isLhrLink
+        ? `LHR SLOW${serverCfError ? `[CF:${serverCfError}]` : ''}`
+        : (isRemoteHost ? 'CF' : 'LAN');
+      footerStatusEl.textContent = `v2.6.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 
@@ -1472,6 +1479,8 @@
               if (typeof data.opusAvailable === 'boolean') {
                 serverHasOpus = data.opusAvailable;
               }
+              if (typeof data.cfStatus === 'string') serverCfStatus = data.cfStatus;
+              if (typeof data.cfError === 'string') serverCfError = data.cfError;
               if (typeof data.effectiveTransport === 'string' && data.effectiveTransport) {
                 let eff = data.effectiveTransport;
                 if (eff === 'ws_opus' && (!supportsWebCodecsOpus || opusDecoderFailed)) {
@@ -1505,6 +1514,8 @@
               if (typeof data.opusAvailable === 'boolean') {
                 serverHasOpus = data.opusAvailable;
               }
+              if (typeof data.cfStatus === 'string') serverCfStatus = data.cfStatus;
+              if (typeof data.cfError === 'string') serverCfError = data.cfError;
               if (typeof data.transport === 'string' && data.transport) {
                 console.log(`[SUN LO Receiver] Server switched transport to ${data.transport} (${data.reason || 'fallback'})`);
                 activeTransport = data.transport;
@@ -1929,7 +1940,7 @@
     }
   }, 'lowCut');
 
-  const ctrlBuffer = bindRotaryKnob(knobBuffer, valBuffer, 20, 600, isRemoteHost ? 140 : 80, (v) => `${Math.round(v)} ms`, (v) => {
+  const ctrlBuffer = bindRotaryKnob(knobBuffer, valBuffer, 20, 600, isRemoteHost ? 160 : 80, (v) => `${Math.round(v)} ms`, (v) => {
     jitterBufferMs = Math.round(v);
     syncWorkletConfig();
   }, 'bufferMs');
