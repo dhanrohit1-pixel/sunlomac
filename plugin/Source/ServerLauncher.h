@@ -143,7 +143,11 @@ namespace SunLoServerLauncher
         }
 #elif JUCE_MAC
         juce::ChildProcess killProc;
-        killProc.start (juce::StringArray ({ "/bin/sh", "-c", "pkill -f 'server/server.js' || true" }));
+        juce::StringArray killArgs;
+        killArgs.add ("/bin/sh");
+        killArgs.add ("-c");
+        killArgs.add ("pkill -f 'server/server.js' || true");
+        killProc.start (killArgs);
         killProc.waitForProcessToFinish (800);
         juce::Thread::sleep (200);
 #endif
@@ -249,7 +253,11 @@ namespace SunLoServerLauncher
             "cd \"" + supportServerDir.getFullPathName() + "\" && "
             "nohup \"" + nodePath + "\" \"" + serverFile.getFullPathName() + "\" < /dev/null > \"" + logPath + "\" 2>&1 &";
         juce::ChildProcess proc;
-        proc.start (juce::StringArray ({ "/bin/sh", "-c", script }));
+        juce::StringArray launchArgs;
+        launchArgs.add ("/bin/sh");
+        launchArgs.add ("-c");
+        launchArgs.add (script);
+        proc.start (launchArgs);
 #endif
 
         // Wait up to 1500ms for HTTP 3000 & TCP 9000 to finish binding
