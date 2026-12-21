@@ -35,7 +35,7 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '2.3.0';
+const SERVER_VERSION = '2.4.0';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
@@ -166,10 +166,24 @@ function createSession(sessionId) {
         wsBatchBytes: 0,
         wsBatchTimer: null
       });
+      const makeOpusTier = (bitrate, name) => ({
+        bitrate,
+        name,
+        wsListeners: new Set(),
+        ffmpeg: null,
+        oggRemainder: Buffer.alloc(0),
+        pageCount: 0,
+        packetBatch: [],
+        batchTimer: null,
+        opusHead: null,
+        startMs: Date.now()
+      });
       return {
         eco: makeTier('64k',  'Adaptive SSH Tunnel (64k MP3)', 6 * 1024),
         low: makeTier('128k', 'Auto / Ultra-Low Latency MP3', 10 * 1024),
-        hq:  makeTier('320k', 'Studio Fidelity (320k MP3)', 16 * 1024)
+        hq:  makeTier('320k', 'Studio Fidelity (320k MP3)', 16 * 1024),
+        opus_eco: makeOpusTier('48k', 'Ultra-Low-Latency Opus (48k Stereo)'),
+        opus_hq:  makeOpusTier('96k', 'Studio Low-Latency Opus (96k Stereo)')
       };
     })()
   };
@@ -272,7 +286,7 @@ function expireSession(sessionId) {
       } catch (_) {}
       tier.ffmpeg = null;
     }
-    for (const res of tier.listeners) {
+    for (const res of (tier.listeners || [])) {
       try {
         if (!res.headersSent) {
           res.writeHead(410, { 'Content-Type': 'application/json' });
@@ -286,11 +300,16 @@ function expireSession(sessionId) {
       clearTimeout(tier.wsBatchTimer);
       tier.wsBatchTimer = null;
     }
+    if (tier.batchTimer) {
+      clearTimeout(tier.batchTimer);
+      tier.batchTimer = null;
+    }
     tier.wsBatchChunks = [];
     tier.wsBatchBytes = 0;
-    tier.listeners.clear();
+    if (tier.packetBatch) tier.packetBatch = [];
+    if (tier.listeners) tier.listeners.clear();
     tier.wsListeners.clear();
-    tier.recentChunks = [];
+    if (tier.recentChunks) tier.recentChunks = [];
     tier.recentBufferSize = 0;
   }
 
@@ -330,6 +349,7 @@ function pushRecentChunk(session, tierKey, chunk) {
 
 const WS_MAGIC_MP3 = Buffer.from('SUNLOMP3', 'ascii');
 const WS_MAGIC_ADPCM = Buffer.from('SUNLOADP', 'ascii');
+const WS_MAGIC_OPUS = Buffer.from('SUNLOOPU', 'ascii');
 
 // Built-in zero-dependency IMA ADPCM encoder (4:1 compression, self-contained packets)
 const IMA_STEP_TABLE = new Int32Array([
@@ -546,18 +566,18 @@ function getFfmpegPath() {
 
 let ffmpegResolvedPath = getFfmpegPath();
 let ffmpegAvailable = false;
+let opusAvailable = false;
 
 function detectFfmpegAvailability() {
   if (process.env.DISABLE_FFMPEG === '1') {
     ffmpegAvailable = false;
+    opusAvailable = false;
     console.log('[Codec Engine] DISABLE_FFMPEG=1 set — using built-in IMA ADPCM (ws_adpcm).');
     return false;
   }
   ffmpegResolvedPath = getFfmpegPath();
+  const probePcm = Buffer.alloc(48000 * 0.06 * 4); // 60ms stereo s16le @ 48kHz
   try {
-    // Run a real 50ms silent s16le -> libmp3lame encode probe (not just -version!)
-    // so broken/incomplete/Gatekeeper-blocked ffmpeg builds fall back cleanly to ws_adpcm.
-    const probePcm = Buffer.alloc(48000 * 0.05 * 4); // 50ms stereo s16le @ 48kHz
     const out = execFileSync(ffmpegResolvedPath, [
       '-loglevel', 'error',
       '-f', 's16le',
@@ -580,15 +600,276 @@ function detectFfmpegAvailability() {
       throw new Error('empty MP3 probe output');
     }
     ffmpegAvailable = true;
-    console.log(`[Codec Engine] FFmpeg verified (real MP3 encode OK, ${out.length}B): ${ffmpegResolvedPath}`);
-    return true;
+    console.log(`[Codec Engine] FFmpeg MP3 verified (${out.length}B): ${ffmpegResolvedPath}`);
   } catch (err) {
     ffmpegAvailable = false;
-    console.log(`[Codec Engine] FFmpeg unavailable (${err && err.message ? err.message.slice(0, 120) : 'probe failed'}) — using built-in IMA ADPCM (ws_adpcm).`);
-    return false;
+    console.log(`[Codec Engine] FFmpeg MP3 unavailable (${err && err.message ? err.message.slice(0, 120) : 'probe failed'}) — using built-in IMA ADPCM (ws_adpcm).`);
   }
+
+  if (process.env.DISABLE_OPUS === '1') {
+    opusAvailable = false;
+    console.log('[Codec Engine] DISABLE_OPUS=1 set — ws_opus disabled.');
+  } else {
+    try {
+      const oggOut = execFileSync(ffmpegResolvedPath, [
+        '-loglevel', 'error',
+        '-f', 's16le',
+        '-ar', String(SAMPLE_RATE),
+        '-ac', String(CHANNELS),
+        '-i', 'pipe:0',
+        '-c:a', 'libopus',
+        '-b:a', '96k',
+        '-vbr', 'on',
+        '-application', 'lowdelay',
+        '-frame_duration', '20',
+        '-page_duration', '20000',
+        '-f', 'ogg',
+        'pipe:1'
+      ], {
+        input: probePcm,
+        stdio: ['pipe', 'pipe', 'pipe'],
+        timeout: 4000,
+        windowsHide: true
+      });
+      if (!oggOut || oggOut.length < 40 || oggOut.toString('ascii', 0, 4) !== 'OggS') {
+        throw new Error('invalid Ogg Opus probe output');
+      }
+      opusAvailable = true;
+      console.log(`[Codec Engine] FFmpeg libopus low-latency verified (${oggOut.length}B) — ws_opus ENABLED (48k/96k stereo, 20ms frames).`);
+    } catch (err) {
+      opusAvailable = false;
+      console.log(`[Codec Engine] FFmpeg libopus unavailable (${err && err.message ? err.message.slice(0, 120) : 'probe failed'}) — falling back to ws_adpcm.`);
+    }
+  }
+  return ffmpegAvailable;
 }
 detectFfmpegAvailability();
+
+/**
+ * Flush batched raw Opus packets to WebSocket listeners using compact wire format:
+ *   [0..7]   "SUNLOOPU"
+ *   [8]      packetCount (uint8)
+ *   [9]      channels (2)
+ *   [10..13] timestampMs (uint32 LE)
+ *   repeated packetCount times:
+ *     [len: uint16 LE][raw Opus packet bytes]
+ */
+function flushOpusBatch(tier) {
+  if (tier.batchTimer) {
+    clearTimeout(tier.batchTimer);
+    tier.batchTimer = null;
+  }
+  const pkts = tier.packetBatch;
+  if (!pkts || pkts.length === 0) return;
+  tier.packetBatch = [];
+  if (tier.wsListeners.size === 0) return;
+
+  let bodyBytes = 0;
+  for (const p of pkts) bodyBytes += 2 + p.length;
+  const frame = Buffer.allocUnsafe(14 + bodyBytes);
+  WS_MAGIC_OPUS.copy(frame, 0);
+  frame.writeUInt8(pkts.length, 8);
+  frame.writeUInt8(CHANNELS, 9);
+  frame.writeUInt32LE((Date.now() - tier.startMs) >>> 0, 10);
+  let off = 14;
+  for (const p of pkts) {
+    frame.writeUInt16LE(p.length, off);
+    off += 2;
+    p.copy(frame, off);
+    off += p.length;
+  }
+
+  for (const ws of tier.wsListeners) {
+    if (ws.readyState !== 1) {
+      tier.wsListeners.delete(ws);
+      continue;
+    }
+    // Tight anti-bufferbloat cap: 16KB (~1.3s @ 96kbps) — never spiral into multi-second lag!
+    if (ws.bufferedAmount > 16 * 1024) continue;
+    try {
+      ws.send(frame, { binary: true });
+    } catch (_) {
+      tier.wsListeners.delete(ws);
+    }
+  }
+}
+
+function handleOggOpusChunk(session, tierKey, chunk) {
+  const tier = session.streamTiers[tierKey];
+  if (!tier) return;
+  let buf = tier.oggRemainder.length > 0 ? Buffer.concat([tier.oggRemainder, chunk]) : chunk;
+  let off = 0;
+
+  while (off + 27 <= buf.length) {
+    if (buf[off] !== 0x4F || buf[off + 1] !== 0x67 || buf[off + 2] !== 0x67 || buf[off + 3] !== 0x53) {
+      const nextSync = buf.indexOf(Buffer.from('OggS'), off + 1);
+      if (nextSync === -1) {
+        buf = Buffer.alloc(0);
+        off = 0;
+        break;
+      }
+      off = nextSync;
+      continue;
+    }
+    const nSeg = buf[off + 26];
+    if (off + 27 + nSeg > buf.length) break;
+    let bodyLen = 0;
+    for (let i = 0; i < nSeg; i++) bodyLen += buf[off + 27 + i];
+    const pageEnd = off + 27 + nSeg + bodyLen;
+    if (pageEnd > buf.length) break;
+
+    const segTable = buf.subarray(off + 27, off + 27 + nSeg);
+    const body = buf.subarray(off + 27 + nSeg, pageEnd);
+
+    // Split Ogg lacing table into discrete Opus packets
+    let bOff = 0;
+    let pktParts = [];
+    for (let i = 0; i < nSeg; i++) {
+      const lace = segTable[i];
+      if (lace > 0) {
+        pktParts.push(body.subarray(bOff, bOff + lace));
+        bOff += lace;
+      }
+      if (lace < 255) {
+        const pkt = pktParts.length === 1 ? Buffer.from(pktParts[0]) : Buffer.concat(pktParts);
+        pktParts = [];
+        if (pkt.length > 0) {
+          const isHead = pkt.length >= 8 && pkt.toString('ascii', 0, 8) === 'OpusHead';
+          const isTags = pkt.length >= 8 && pkt.toString('ascii', 0, 8) === 'OpusTags';
+          if (isHead) {
+            tier.opusHead = pkt;
+          } else if (!isTags) {
+            tier.packetBatch.push(pkt);
+            if (tier.packetBatch.length >= 2) {
+              // 2 x 20ms = 40ms low-latency frame batch (~25 pkt/s, ~480B/pkt!)
+              flushOpusBatch(tier);
+            } else if (!tier.batchTimer) {
+              tier.batchTimer = setTimeout(() => flushOpusBatch(tier), 28);
+            }
+          }
+        }
+      }
+    }
+    off = pageEnd;
+  }
+
+  tier.oggRemainder = off < buf.length ? Buffer.from(buf.subarray(off)) : Buffer.alloc(0);
+}
+
+function transitionOpusTierToAdpcm(session, reason) {
+  if (!session) return;
+  const fallbackMsg = JSON.stringify({
+    type: 'transport_fallback',
+    transport: 'ws_adpcm',
+    codec: 'adpcm',
+    reason: reason || 'opus_unavailable',
+    opusAvailable: false,
+    ffmpegAvailable
+  });
+  for (const key of ['opus_eco', 'opus_hq']) {
+    const tier = session.streamTiers[key];
+    if (!tier) continue;
+    if (tier.batchTimer) { clearTimeout(tier.batchTimer); tier.batchTimer = null; }
+    tier.packetBatch = [];
+    for (const c of tier.wsListeners) {
+      c.transport = 'ws_adpcm';
+      if (c.readyState === 1) {
+        try { c.send(fallbackMsg); } catch (_) {}
+      }
+    }
+    tier.wsListeners.clear();
+  }
+}
+
+function spawnOpusTranscoder(session, tierKey) {
+  if (!opusAvailable) {
+    transitionOpusTierToAdpcm(session, 'opus_unavailable');
+    return;
+  }
+  const tier = session.streamTiers[tierKey];
+  if (!tier) return;
+  tier.oggRemainder = Buffer.alloc(0);
+  tier.packetBatch = [];
+  tier.startMs = Date.now();
+
+  const opusArgs = [
+    '-loglevel', 'error',
+    '-f', 's16le',
+    '-ar', String(SAMPLE_RATE),
+    '-ac', String(CHANNELS),
+    '-probesize', '32',
+    '-analyzeduration', '0',
+    '-fflags', 'nobuffer',
+    '-i', 'pipe:0',
+    '-c:a', 'libopus',
+    '-b:a', tier.bitrate,
+    '-vbr', 'on',
+    '-application', 'lowdelay',
+    '-frame_duration', '20',
+    '-page_duration', '20000',
+    '-flush_packets', '1',
+    '-f', 'ogg',
+    'pipe:1'
+  ];
+
+  let ff;
+  try {
+    ff = spawn(ffmpegResolvedPath, opusArgs, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+  } catch (err) {
+    console.error(`[Opus Spawn Error - ${session.id} ${tierKey}]`, err.message);
+    opusAvailable = false;
+    for (const s of sessions.values()) transitionOpusTierToAdpcm(s, 'opus_spawn_error');
+    return;
+  }
+
+  tier.ffmpeg = ff;
+  let producedBytes = 0;
+  let zeroByteTimer = setTimeout(() => {
+    if (tier.ffmpeg === ff && producedBytes === 0 && tier.wsListeners.size > 0) {
+      console.warn(`[Opus Watchdog - ${session.id} ${tierKey}] 0 bytes after 1.5s — switching to ws_adpcm.`);
+      opusAvailable = false;
+      try { ff.kill('SIGTERM'); } catch (_) {}
+      if (tier.ffmpeg === ff) tier.ffmpeg = null;
+      for (const s of sessions.values()) transitionOpusTierToAdpcm(s, 'opus_zero_output');
+    }
+  }, 1500);
+
+  if (ff.stderr) {
+    let logged = false;
+    ff.stderr.on('data', d => {
+      if (!logged) {
+        logged = true;
+        console.warn(`[Opus stderr - ${session.id} ${tierKey}]`, d.toString().trim().slice(0, 240));
+      }
+    });
+  }
+  if (ff.stdin) ff.stdin.on('error', () => {});
+
+  ff.on('error', err => {
+    if (zeroByteTimer) { clearTimeout(zeroByteTimer); zeroByteTimer = null; }
+    if (tier.ffmpeg === ff) tier.ffmpeg = null;
+    opusAvailable = false;
+    for (const s of sessions.values()) transitionOpusTierToAdpcm(s, err && err.code ? err.code : 'opus_error');
+  });
+
+  ff.stdout.on('data', chunk => {
+    producedBytes += chunk.length;
+    if (zeroByteTimer) { clearTimeout(zeroByteTimer); zeroByteTimer = null; }
+    handleOggOpusChunk(session, tierKey, chunk);
+  });
+
+  ff.on('close', code => {
+    if (zeroByteTimer) { clearTimeout(zeroByteTimer); zeroByteTimer = null; }
+    if (tier.ffmpeg === ff) tier.ffmpeg = null;
+    if (code !== 0 && code !== null && !isShuttingDown && producedBytes === 0) {
+      opusAvailable = false;
+      for (const s of sessions.values()) transitionOpusTierToAdpcm(s, `opus_exit_${code}`);
+    }
+  });
+}
 
 function transitionSessionToAdpcmFallback(session, reason) {
   if (!session) return;
@@ -847,9 +1128,9 @@ const tcpServer = net.createServer((socket) => {
       for (const ws of session.wsClients) {
         if (ws.isBroadcaster) continue;
         if (ws.readyState !== 1) continue;
-        // Raw PCM only — ws_adpcm has its own steady 40ms even-frame batcher below
-        if (ws.transport === 'ws_mp3' || ws.transport === 'http_mp3' || ws.transport === 'ws_adpcm') continue;
-        if (ws.bufferedAmount > 384 * 1024) continue;
+        // Raw PCM only — ws_adpcm and ws_opus have their own low-latency batchers
+        if (ws.transport === 'ws_mp3' || ws.transport === 'http_mp3' || ws.transport === 'ws_adpcm' || ws.transport === 'ws_opus') continue;
+        if (ws.bufferedAmount > 64 * 1024) continue;
         try {
           ws.send(payload, { binary: true });
         } catch (_) {
@@ -906,20 +1187,21 @@ const tcpServer = net.createServer((socket) => {
 
     for (const ws of session.wsClients) {
       if (ws.isBroadcaster || ws.readyState !== 1 || ws.transport !== 'ws_adpcm') continue;
-      // Allow up to 256KB in flight before dropping so brief WAN stalls queue into the receiver's adaptive buffer
-      if (ws.bufferedAmount > 256 * 1024) continue;
+      // Tight anti-bufferbloat cap: 48KB (~1.0s max at 384kbps, ~2.0s at 192kbps) — never queue 5s of stale audio!
+      if (ws.bufferedAmount > 48 * 1024) continue;
       const hostHdr = String(ws.clientHost || '');
       const isLhr = hostHdr.includes('.lhr.') || hostHdr.includes('localhost.run');
       let packet = null;
       if (isLhr) {
         if (!cachedAdpcmEcoMono) cachedAdpcmEcoMono = encodeAdpcmPacket(session, raw, 'eco_mono');
         packet = cachedAdpcmEcoMono;
-      } else if (ws.requestedTier === '128k') {
-        if (!cachedAdpcmEcoStereo) cachedAdpcmEcoStereo = encodeAdpcmPacket(session, raw, 'eco_stereo');
-        packet = cachedAdpcmEcoStereo;
-      } else {
+      } else if (ws.requestedTier === '320k') {
         if (!cachedAdpcmHq) cachedAdpcmHq = encodeAdpcmPacket(session, raw, 'hq_stereo');
         packet = cachedAdpcmHq;
+      } else {
+        // Default remote ADPCM fallback uses 24kHz stereo (~196kbps — 2x lighter than 48k ADPCM!)
+        if (!cachedAdpcmEcoStereo) cachedAdpcmEcoStereo = encodeAdpcmPacket(session, raw, 'eco_stereo');
+        packet = cachedAdpcmEcoStereo;
       }
       if (packet) {
         try {
@@ -1007,12 +1289,23 @@ const tcpServer = net.createServer((socket) => {
       session.broadcastPeakR = 0;
     }
 
-    // 3. HTTP & WebSocket Compressed MP3 PATH: Route to FFmpeg transcoders for active tiers
+    // 3. HTTP & WebSocket Compressed MP3 & Low-Latency Opus PATH
     if (ffmpegAvailable) {
-      for (const key of Object.keys(session.streamTiers)) {
+      for (const key of ['eco', 'low', 'hq']) {
         const tier = session.streamTiers[key];
-        if ((tier.listeners && tier.listeners.size > 0) || (tier.wsListeners && tier.wsListeners.size > 0)) {
+        if (tier && ((tier.listeners && tier.listeners.size > 0) || (tier.wsListeners && tier.wsListeners.size > 0))) {
           if (!tier.ffmpeg) spawnTranscoder(session, key);
+          if (tier.ffmpeg && tier.ffmpeg.stdin && !tier.ffmpeg.stdin.destroyed) {
+            try { tier.ffmpeg.stdin.write(alignedChunk); } catch (_) {}
+          }
+        }
+      }
+    }
+    if (opusAvailable) {
+      for (const key of ['opus_eco', 'opus_hq']) {
+        const tier = session.streamTiers[key];
+        if (tier && tier.wsListeners && tier.wsListeners.size > 0) {
+          if (!tier.ffmpeg) spawnOpusTranscoder(session, key);
           if (tier.ffmpeg && tier.ffmpeg.stdin && !tier.ffmpeg.stdin.destroyed) {
             try { tier.ffmpeg.stdin.write(alignedChunk); } catch (_) {}
           }
@@ -1223,6 +1516,7 @@ function sendBundledReceiverHtml(req, res) {
           expired: true,
           active: false,
           ffmpegAvailable,
+          opusAvailable,
           message: 'This session has expired, please ask the host for a new link'
         };
       } else {
@@ -1232,6 +1526,7 @@ function sendBundledReceiverHtml(req, res) {
           active: s.active && (s.tcpSocket !== null || hasActiveBroadcasterWs(s)),
           expired: false,
           ffmpegAvailable,
+          opusAvailable,
           tier: s.streamTier,
           daw: s.dawMetadata
         };
@@ -1245,6 +1540,7 @@ function sendBundledReceiverHtml(req, res) {
           active: live.active && (live.tcpSocket !== null || hasActiveBroadcasterWs(live)),
           expired: false,
           ffmpegAvailable,
+          opusAvailable,
           tier: live.streamTier,
           daw: live.dawMetadata
         };
@@ -1476,9 +1772,12 @@ wss.on('connection', (ws, req) => {
   ws.clientHost = hostHdr;
   ws.transport = isBroadcaster
     ? 'broadcaster'
-    : (urlTransport || (isLocalHostHeader ? 'ws_pcm' : 'ws_adpcm'));
-  if (!isBroadcaster && !ffmpegAvailable && (ws.transport === 'ws_mp3' || ws.transport === 'http_mp3')) {
+    : (urlTransport || (isLocalHostHeader ? 'ws_pcm' : (opusAvailable ? 'ws_opus' : 'ws_adpcm')));
+  if (!isBroadcaster && !opusAvailable && ws.transport === 'ws_opus') {
     ws.transport = 'ws_adpcm';
+  }
+  if (!isBroadcaster && !ffmpegAvailable && (ws.transport === 'ws_mp3' || ws.transport === 'http_mp3')) {
+    ws.transport = opusAvailable ? 'ws_opus' : 'ws_adpcm';
   }
   ws.requestedTier = urlTier || session.streamTier || 'realtime';
   session.wsClients.add(ws);
@@ -1486,6 +1785,31 @@ wss.on('connection', (ws, req) => {
   ws.assignWsMp3Subscription = () => {
     for (const key of Object.keys(session.streamTiers)) {
       session.streamTiers[key].wsListeners.delete(ws);
+    }
+    if (!ws.isBroadcaster && ws.transport === 'ws_opus') {
+      if (!opusAvailable) {
+        ws.transport = 'ws_adpcm';
+        if (ws.readyState === 1) {
+          try {
+            ws.send(JSON.stringify({
+              type: 'transport_fallback',
+              transport: 'ws_adpcm',
+              codec: 'adpcm',
+              reason: 'opus_unavailable',
+              opusAvailable: false,
+              ffmpegAvailable
+            }));
+          } catch (_) {}
+        }
+        return;
+      }
+      const isLhr = ws.clientHost.includes('.lhr.') || ws.clientHost.includes('localhost.run');
+      const targetKey = (isLhr || ws.requestedTier === '128k') ? 'opus_eco' : 'opus_hq';
+      const tier = session.streamTiers[targetKey];
+      if (tier) {
+        tier.wsListeners.add(ws);
+      }
+      return;
     }
     if (!ws.isBroadcaster && (ws.transport === 'ws_mp3' || ws.transport === 'http_mp3') && !ffmpegAvailable) {
       ws.transport = 'ws_adpcm';
@@ -1496,7 +1820,8 @@ wss.on('connection', (ws, req) => {
             transport: 'ws_adpcm',
             codec: 'adpcm',
             reason: 'ffmpeg_unavailable',
-            ffmpegAvailable: false
+            ffmpegAvailable: false,
+            opusAvailable
           }));
         } catch (_) {}
       }
@@ -1522,7 +1847,7 @@ wss.on('connection', (ws, req) => {
   const listenerCount = Array.from(session.wsClients).filter(c => !c.isBroadcaster).length
     + session.streamTiers.low.listeners.size + session.streamTiers.hq.listeners.size;
 
-  console.log(`[WebSocket] ${isBroadcaster ? 'Broadcaster' : 'Listener'} joined Session ${session.id} (transport=${ws.transport}, ffmpeg=${ffmpegAvailable}). Listeners: ${listenerCount}`);
+  console.log(`[WebSocket] ${isBroadcaster ? 'Broadcaster' : 'Listener'} joined Session ${session.id} (transport=${ws.transport}, opus=${opusAvailable}, ffmpeg=${ffmpegAvailable}). Listeners: ${listenerCount}`);
 
   ws.send(JSON.stringify({
     type: 'handshake',
@@ -1531,6 +1856,7 @@ wss.on('connection', (ws, req) => {
     channels: CHANNELS,
     format: 's16le',
     ffmpegAvailable,
+    opusAvailable,
     effectiveTransport: ws.transport,
     tier: session.streamTier,
     tierLabel: session.streamTier === 'realtime'
@@ -1577,9 +1903,13 @@ wss.on('connection', (ws, req) => {
         } else if (data.type === 'register_client' || data.role === 'client') {
           ws.isBroadcaster = false;
           if (typeof data.transport === 'string') {
-            ws.transport = (!ffmpegAvailable && (data.transport === 'ws_mp3' || data.transport === 'http_mp3'))
-              ? 'ws_adpcm'
-              : data.transport;
+            if (data.transport === 'ws_opus' && !opusAvailable) {
+              ws.transport = 'ws_adpcm';
+            } else if ((data.transport === 'ws_mp3' || data.transport === 'http_mp3') && !ffmpegAvailable) {
+              ws.transport = opusAvailable ? 'ws_opus' : 'ws_adpcm';
+            } else {
+              ws.transport = data.transport;
+            }
           }
           if (typeof data.tier === 'string') ws.requestedTier = data.tier;
           assignWsMp3Subscription();
@@ -2447,6 +2777,7 @@ app.get('/health', (req, res) => {
     httpListening,
     httpPort: HTTP_PORT,
     ffmpegAvailable,
+    opusAvailable,
     tunnelStatus: getTunnelStatusSummary(),
     hasTunnel: Boolean(configuredPublicUrl),
     timestamp: new Date().toISOString()

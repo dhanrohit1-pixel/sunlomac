@@ -27,7 +27,7 @@
   })();
 
   let audioTier = 'realtime'; // 'realtime' (<40ms Lossless), '320k' (Studio HQ), '128k' (Fast Eco)
-  let jitterBufferMs = isRemoteHost ? 260 : 100;
+  let jitterBufferMs = isRemoteHost ? 140 : 80;
   let workletStats = { bufMs: 0, underruns: 0, targetMs: jitterBufferMs };
   let isMonoCheck = false;
   let isPhaseInverted = false;
@@ -61,8 +61,13 @@
   let mp3LastCurrentTime = 0;
   let mp3StallTicks = 0;
   let audioUnlockedByUser = false;
-  let activeTransport = 'ws_pcm'; // 'ws_pcm' | 'ws_adpcm' | 'ws_mp3' | 'http_mp3'
+  let activeTransport = 'ws_pcm'; // 'ws_pcm' | 'ws_opus' | 'ws_adpcm' | 'ws_mp3' | 'http_mp3'
   let serverHasFfmpeg = null; // null = unknown, true/false once reported by server
+  let serverHasOpus = null;
+  let opusDecoder = null;
+  let opusDecoderFailed = false;
+  let opusPacketTsUs = 0;
+  const supportsWebCodecsOpus = (typeof AudioDecoder === 'function' && typeof EncodedAudioChunk === 'function');
   let currentInputSampleRate = 48000;
   let mp3UsesDirectOutput = false;
   const isSafariBrowser = typeof navigator !== 'undefined' &&
@@ -156,17 +161,47 @@
             this.stableBlocks = 0;
             return;
           }
+          if (d.type === 'f32' && d.l && d.r) {
+            const frames = Math.min(d.l.length, d.r.length);
+            if (frames <= 0) return;
+
+            const effectiveTarget = Math.min(
+              Math.round(this.inputSampleRate * 0.45),
+              this.targetFrames + this.adaptiveBonusFrames
+            );
+            const maxAllowed = Math.max(effectiveTarget * 2.5, Math.round(this.inputSampleRate * 0.55));
+            if (this.avail + frames > this.cap - 512 || this.avail > maxAllowed) {
+              const drop = Math.max(0, (this.avail + frames) - effectiveTarget);
+              if (drop > 0 && drop < this.avail) {
+                this.readIdx = (this.readIdx + drop) % this.cap;
+                this.avail -= drop;
+              } else {
+                this.readIdx = this.writeIdx;
+                this.avail = 0;
+              }
+              this.phase = 0;
+              this.fadeGain = Math.min(this.fadeGain, 0.25);
+            }
+
+            for (let i = 0; i < frames; i++) {
+              this.ringL[this.writeIdx] = d.l[i];
+              this.ringR[this.writeIdx] = d.r[i];
+              this.writeIdx = (this.writeIdx + 1) % this.cap;
+            }
+            this.avail += frames;
+            return;
+          }
           if (d instanceof ArrayBuffer) {
             const int16 = new Int16Array(d);
             const frames = (int16.length >> 1);
             if (frames <= 0) return;
 
             const effectiveTarget = Math.min(
-              Math.round(this.inputSampleRate * 0.85),
+              Math.round(this.inputSampleRate * 0.45),
               this.targetFrames + this.adaptiveBonusFrames
             );
-            // Generous overflow ceiling so normal WAN bursts are absorbed smoothly by the PLL instead of cut!
-            const maxAllowed = Math.max(effectiveTarget * 3, Math.round(this.inputSampleRate * 1.1));
+            // Tight anti-lag overflow ceiling so latency never spirals past ~550ms!
+            const maxAllowed = Math.max(effectiveTarget * 2.5, Math.round(this.inputSampleRate * 0.55));
             if (this.avail + frames > this.cap - 512) {
               const drop = (this.avail + frames) - effectiveTarget;
               if (drop > 0 && drop < this.avail) {
@@ -203,9 +238,9 @@
         const outR = out.length > 1 ? out[1] : outL;
         const n = outL.length;
 
-        const maxBonus = Math.round(this.inputSampleRate * 0.32);
+        const maxBonus = Math.round(this.inputSampleRate * 0.18);
         const effectiveTarget = Math.min(
-          Math.round(this.inputSampleRate * 0.85),
+          Math.round(this.inputSampleRate * 0.45),
           this.targetFrames + this.adaptiveBonusFrames
         );
 
@@ -240,10 +275,9 @@
           }
         }
 
-        // Gentle adaptive micro-PLL (±0.28% max — completely pitch-transparent)
-        // keeps buffer centered at effectiveTarget so clock drift never causes underrun/overflow!
+        // Gentle adaptive micro-PLL (±0.35% max — pitch-transparent)
         const err = (this.avail - effectiveTarget) / Math.max(1, effectiveTarget);
-        const pllTrim = Math.max(-0.0028, Math.min(0.0028, err * 0.0022));
+        const pllTrim = Math.max(-0.0035, Math.min(0.0035, err * 0.0032));
         const ratio = this.baseRatio * (1.0 + pllTrim);
 
         // Slowly relax adaptive bonus back down after ~20s of glitch-free playback
@@ -258,8 +292,8 @@
             this.fadeGain = 0;
             this.underruns++;
             this.stableBlocks = 0;
-            // Self-heal: widen jitter buffer by +60ms on underrun (up to +320ms bonus)
-            this.adaptiveBonusFrames = Math.min(maxBonus, this.adaptiveBonusFrames + Math.round(this.inputSampleRate * 0.06));
+            // Self-heal: widen jitter buffer by +35ms on underrun (up to +180ms bonus)
+            this.adaptiveBonusFrames = Math.min(maxBonus, this.adaptiveBonusFrames + Math.round(this.inputSampleRate * 0.035));
             for (let j = i; j < n; j++) {
               this.lastOutL *= 0.90;
               this.lastOutR *= 0.90;
@@ -671,15 +705,132 @@
   }
 
   function isPcmLikeTransport(t) {
-    return t === 'ws_pcm' || t === 'ws_adpcm';
+    return t === 'ws_pcm' || t === 'ws_adpcm' || t === 'ws_opus';
+  }
+
+  function ensureOpusDecoder() {
+    if (!supportsWebCodecsOpus || opusDecoderFailed) return null;
+    if (opusDecoder && opusDecoder.state === 'configured') return opusDecoder;
+    try {
+      if (opusDecoder && opusDecoder.state !== 'closed') {
+        try { opusDecoder.close(); } catch (_) {}
+      }
+      opusDecoder = new AudioDecoder({
+        output: (audioData) => {
+          try {
+            const frames = audioData.numberOfFrames;
+            const sr = audioData.sampleRate || 48000;
+            const ch = audioData.numberOfChannels || 2;
+            const chL = new Float32Array(frames);
+            const chR = new Float32Array(frames);
+            audioData.copyTo(chL, { planeIndex: 0, format: 'f32-planar' });
+            if (ch > 1) {
+              audioData.copyTo(chR, { planeIndex: 1, format: 'f32-planar' });
+            } else {
+              chR.set(chL);
+            }
+            if (sr !== currentInputSampleRate) {
+              currentInputSampleRate = sr;
+              syncWorkletConfig();
+            }
+            // Extract peak VU levels directly from decoded float samples
+            let maxL = 0, maxR = 0;
+            const step = frames > 128 ? 2 : 1;
+            for (let i = 0; i < frames; i += step) {
+              const aL = Math.abs(chL[i]);
+              const aR = Math.abs(chR[i]);
+              if (aL > maxL) maxL = aL;
+              if (aR > maxR) maxR = aR;
+            }
+            if (maxL > currentPeakL) currentPeakL = maxL;
+            if (maxR > currentPeakR) currentPeakR = maxR;
+            if (maxL > 0.003 || maxR > 0.003) triggerSessionLive(true);
+
+            if (audioCtx && audioCtx.state === 'running' && audioWorkletReady && audioWorkletNode) {
+              audioWorkletNode.port.postMessage({ type: 'f32', l: chL, r: chR }, [chL.buffer, chR.buffer]);
+            } else if (audioCtx && audioCtx.state === 'running' && inputTrimGain) {
+              const buf = audioCtx.createBuffer(2, frames, sr);
+              buf.getChannelData(0).set(chL);
+              buf.getChannelData(1).set(chR);
+              const src = audioCtx.createBufferSource();
+              src.buffer = buf;
+              src.connect(inputTrimGain);
+              const now = audioCtx.currentTime;
+              const lead = Math.max(0.08, jitterBufferMs / 1000.0);
+              if (nextPlayTime < now) nextPlayTime = now + lead;
+              else if (nextPlayTime > now + lead * 2.5) nextPlayTime = now + lead;
+              src.start(nextPlayTime);
+              nextPlayTime += buf.duration;
+            } else if (audioUnlockedByUser && audioCtx && audioCtx.state === 'suspended') {
+              audioCtx.resume().catch(() => {});
+            }
+          } catch (_) {}
+          try { audioData.close(); } catch (_) {}
+        },
+        error: (err) => {
+          console.warn('[SUN LO Receiver] Opus AudioDecoder error, falling back to ws_adpcm:', err);
+          opusDecoderFailed = true;
+          activeTransport = 'ws_adpcm';
+          if (ws && ws.readyState === WebSocket.OPEN) {
+            try { ws.send(JSON.stringify({ type: 'register_client', role: 'client', transport: 'ws_adpcm', tier: audioTier })); } catch (_) {}
+          }
+          updateReceiverConnectionUi();
+        }
+      });
+      opusDecoder.configure({ codec: 'opus', sampleRate: 48000, numberOfChannels: 2 });
+      opusPacketTsUs = 0;
+      return opusDecoder;
+    } catch (err) {
+      console.warn('[SUN LO Receiver] Could not init Opus AudioDecoder, using ws_adpcm:', err);
+      opusDecoderFailed = true;
+      return null;
+    }
+  }
+
+  function decodeOpusFramePacket(bytes) {
+    if (!bytes || bytes.length < 16) return;
+    const dec = ensureOpusDecoder();
+    if (!dec) {
+      if (activeTransport !== 'ws_adpcm') {
+        activeTransport = 'ws_adpcm';
+        if (ws && ws.readyState === WebSocket.OPEN) {
+          try { ws.send(JSON.stringify({ type: 'register_client', role: 'client', transport: 'ws_adpcm', tier: audioTier })); } catch (_) {}
+        }
+      }
+      return;
+    }
+    if (dec.decodeQueueSize > 16) return;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const pktCount = view.getUint8(8);
+    let off = 14;
+    for (let i = 0; i < pktCount; i++) {
+      if (off + 2 > bytes.length) break;
+      const len = view.getUint16(off, true);
+      off += 2;
+      if (len <= 0 || off + len > bytes.length) break;
+      const raw = bytes.subarray(off, off + len);
+      off += len;
+      try {
+        dec.decode(new EncodedAudioChunk({
+          type: 'key',
+          timestamp: opusPacketTsUs,
+          duration: 20000,
+          data: raw
+        }));
+        opusPacketTsUs += 20000;
+      } catch (_) {}
+    }
   }
 
   function detectPreferredTransport() {
     try {
       const explicit = new URLSearchParams(window.location.search).get('transport');
-      if (explicit === 'ws_pcm' || explicit === 'ws_adpcm' || explicit === 'ws_mp3' || explicit === 'http_mp3') {
-        if (serverHasFfmpeg === false && (explicit === 'ws_mp3' || explicit === 'http_mp3')) {
+      if (explicit === 'ws_pcm' || explicit === 'ws_opus' || explicit === 'ws_adpcm' || explicit === 'ws_mp3' || explicit === 'http_mp3') {
+        if (explicit === 'ws_opus' && (!supportsWebCodecsOpus || opusDecoderFailed || serverHasOpus === false)) {
           return 'ws_adpcm';
+        }
+        if (serverHasFfmpeg === false && (explicit === 'ws_mp3' || explicit === 'http_mp3')) {
+          return (supportsWebCodecsOpus && !opusDecoderFailed && serverHasOpus === true) ? 'ws_opus' : 'ws_adpcm';
         }
         if (explicit === 'ws_mp3' && (typeof MediaSource === 'undefined' || !MediaSource.isTypeSupported('audio/mpeg'))) {
           return serverHasFfmpeg === false ? 'ws_adpcm' : 'http_mp3';
@@ -690,9 +841,9 @@
     const h = window.location.hostname || '';
     const isLocal = (h === '127.0.0.1' || h === 'localhost' || /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(h));
     if (isLocal && audioTier === 'realtime') return 'ws_pcm';
-    // Default remote transport to built-in pure Web Audio IMA ADPCM (ws_adpcm):
-    // zero <audio>/MSE/createMediaElementSource/Safari bugs, zero ffmpeg dependency, ~60ms latency!
-    // Users who explicitly choose 128K or 320K use ws_mp3 when ffmpeg is verified available.
+    // Priority 1 for remote tunnels: low-latency 48kHz stereo Opus via WebCodecs (48-96 kbps, 20ms frames, zero MSE/Safari bugs!)
+    if (supportsWebCodecsOpus && !opusDecoderFailed && serverHasOpus === true) return 'ws_opus';
+    // Priority 2: built-in zero-dependency IMA ADPCM
     if (audioTier === 'realtime' || serverHasFfmpeg !== true) return 'ws_adpcm';
     if (typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/mpeg')) return 'ws_mp3';
     return 'http_mp3';
@@ -978,9 +1129,11 @@
     }
 
     if (footerStatusEl) {
-      const codecLabel = activeTransport === 'ws_adpcm'
-        ? `ADPCM ${Math.round(currentInputSampleRate / 1000)}K`
-        : (activeTransport === 'ws_pcm' ? 'PCM 48K' : (activeTransport === 'ws_mp3' ? 'MP3 WS' : 'MP3 HTTP'));
+      const codecLabel = activeTransport === 'ws_opus'
+        ? 'OPUS 48K'
+        : (activeTransport === 'ws_adpcm'
+          ? `ADPCM ${Math.round(currentInputSampleRate / 1000)}K`
+          : (activeTransport === 'ws_pcm' ? 'PCM 48K' : (activeTransport === 'ws_mp3' ? 'MP3 WS' : 'MP3 HTTP')));
       const ctxTag = !audioCtx
         ? 'AUDIO OFF'
         : (audioCtx.state === 'running' && audioUnlockedByUser ? 'AUDIO ON' : 'TAP CONNECT');
@@ -988,7 +1141,7 @@
       const bufTag = isPcmLikeTransport(activeTransport) && audioPacketCount > 0
         ? ` • BUF:${workletStats.bufMs}/${workletStats.targetMs}ms U:${workletStats.underruns}`
         : '';
-      footerStatusEl.textContent = `v2.3.0 • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
+      footerStatusEl.textContent = `v2.4.0 • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 
@@ -1316,8 +1469,18 @@
               if (typeof data.ffmpegAvailable === 'boolean') {
                 serverHasFfmpeg = data.ffmpegAvailable;
               }
+              if (typeof data.opusAvailable === 'boolean') {
+                serverHasOpus = data.opusAvailable;
+              }
               if (typeof data.effectiveTransport === 'string' && data.effectiveTransport) {
-                activeTransport = data.effectiveTransport;
+                let eff = data.effectiveTransport;
+                if (eff === 'ws_opus' && (!supportsWebCodecsOpus || opusDecoderFailed)) {
+                  eff = 'ws_adpcm';
+                  if (ws && ws.readyState === WebSocket.OPEN) {
+                    try { ws.send(JSON.stringify({ type: 'register_client', role: 'client', transport: 'ws_adpcm', tier: audioTier })); } catch (_) {}
+                  }
+                }
+                activeTransport = eff;
                 if (isPcmLikeTransport(activeTransport)) {
                   stopMp3Pipeline();
                 } else {
@@ -1328,7 +1491,7 @@
               if (data.controlState) {
                 for (const k of Object.keys(data.controlState)) {
                   // Do not let the host plugin's local LAN buffer default (100ms) shrink a remote WAN listener's jitter cushion
-                  if (k === 'bufferMs' && isRemoteHost && Number(data.controlState[k]) < 220) {
+                  if (k === 'bufferMs' && isRemoteHost) {
                     continue;
                   }
                   applyControlState(k, data.controlState[k]);
@@ -1338,6 +1501,9 @@
             } else if (data.type === 'transport_fallback') {
               if (typeof data.ffmpegAvailable === 'boolean') {
                 serverHasFfmpeg = data.ffmpegAvailable;
+              }
+              if (typeof data.opusAvailable === 'boolean') {
+                serverHasOpus = data.opusAvailable;
               }
               if (typeof data.transport === 'string' && data.transport) {
                 console.log(`[SUN LO Receiver] Server switched transport to ${data.transport} (${data.reason || 'fallback'})`);
@@ -1381,8 +1547,16 @@
           audioPacketCount++;
           hostTcpLive = true;
           const bytes = new Uint8Array(event.data);
+          // Check for 8-byte "SUNLOOPU" low-latency Opus WebCodecs packet (48-96 kbps 48kHz stereo!)
+          if (bytes.length > 14 && bytes[0] === 0x53 && bytes[1] === 0x55 && bytes[2] === 0x4E && bytes[3] === 0x4C &&
+              bytes[4] === 0x4F && bytes[5] === 0x4F && bytes[6] === 0x50 && bytes[7] === 0x55) {
+            if (activeTransport !== 'ws_opus') {
+              activeTransport = 'ws_opus';
+              stopMp3Pipeline();
+            }
+            decodeOpusFramePacket(bytes);
           // Check for 8-byte "SUNLOMP3" compressed MP3 header
-          if (bytes.length > 8 && bytes[0] === 0x53 && bytes[1] === 0x55 && bytes[2] === 0x4E && bytes[3] === 0x4C &&
+          } else if (bytes.length > 8 && bytes[0] === 0x53 && bytes[1] === 0x55 && bytes[2] === 0x4E && bytes[3] === 0x4C &&
               bytes[4] === 0x4F && bytes[5] === 0x4D && bytes[6] === 0x50 && bytes[7] === 0x33) {
             pushMp3Chunk(bytes.subarray(8));
           // Check for 8-byte "SUNLOADP" built-in IMA ADPCM header (zero-ffmpeg universal compressed audio)
@@ -1458,6 +1632,11 @@
     mp3SourceBuffer = null;
     if (audioWorkletNode && audioWorkletReady) {
       try { audioWorkletNode.port.postMessage({ type: 'reset' }); } catch (_) {}
+    }
+    if (opusDecoder && opusDecoder.state !== 'closed') {
+      try { opusDecoder.close(); } catch (_) {}
+      opusDecoder = null;
+      opusPacketTsUs = 0;
     }
     if (ws) {
       ws.onclose = null;
@@ -1750,7 +1929,7 @@
     }
   }, 'lowCut');
 
-  const ctrlBuffer = bindRotaryKnob(knobBuffer, valBuffer, 20, 600, isRemoteHost ? 260 : 100, (v) => `${Math.round(v)} ms`, (v) => {
+  const ctrlBuffer = bindRotaryKnob(knobBuffer, valBuffer, 20, 600, isRemoteHost ? 140 : 80, (v) => `${Math.round(v)} ms`, (v) => {
     jitterBufferMs = Math.round(v);
     syncWorkletConfig();
   }, 'bufferMs');
@@ -2049,6 +2228,9 @@
   const bootStatus = (typeof window !== 'undefined' && window.__SUNLO_BOOT_STATUS__) ? window.__SUNLO_BOOT_STATUS__ : null;
   if (bootStatus && typeof bootStatus.ffmpegAvailable === 'boolean') {
     serverHasFfmpeg = bootStatus.ffmpegAvailable;
+  }
+  if (bootStatus && typeof bootStatus.opusAvailable === 'boolean') {
+    serverHasOpus = bootStatus.opusAvailable;
   }
   if (!currentSessionId && bootStatus && bootStatus.sessionId) {
     currentSessionId = bootStatus.sessionId;
