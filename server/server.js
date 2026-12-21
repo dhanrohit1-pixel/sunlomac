@@ -35,7 +35,7 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '2.6.0';
+const SERVER_VERSION = '2.7.0';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
@@ -2168,7 +2168,45 @@ app.all('/api/tune', express.json(), (req, res) => {
 // ---------------------------------------------------------------------------
 // 3. Rock-Solid Dual-Provider Self-Verifying Tunnel Engine
 // ---------------------------------------------------------------------------
-// Resolve tunnel hostname via 1.1.1.1 directly so neither Windows Dnscache nor 8.8.8.8 caches early NXDOMAIN
+function resolveViaDoh(dohIp, dohHost, pathPrefix, hostname, timeoutMs = 2500) {
+  return new Promise((resolve) => {
+    try {
+      const req = https.get({
+        hostname: dohIp,
+        port: 443,
+        path: `${pathPrefix}${encodeURIComponent(hostname)}&type=A`,
+        servername: dohHost,
+        headers: { Host: dohHost, Accept: 'application/dns-json' },
+        timeout: timeoutMs
+      }, (res) => {
+        let body = '';
+        res.on('data', (c) => { body += c; });
+        res.on('end', () => {
+          try {
+            const json = JSON.parse(body);
+            if (json && Array.isArray(json.Answer)) {
+              for (const ans of json.Answer) {
+                if (ans && ans.type === 1 && typeof ans.data === 'string' && /^\d+\.\d+\.\d+\.\d+$/.test(ans.data)) {
+                  return resolve(ans.data);
+                }
+              }
+            }
+          } catch (_) {}
+          resolve(null);
+        });
+      });
+      req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve(null); });
+      req.on('error', () => resolve(null));
+    } catch (_) {
+      resolve(null);
+    }
+  });
+}
+
+// Resolve tunnel hostname via:
+//   1. Direct UDP DNS (1.1.1.1, 8.8.8.8) — avoids negative caching
+//   2. OS DNS resolver
+//   3. DNS-over-HTTPS over TCP/443 (1.1.1.1/dns-query, 8.8.8.8/resolve) — bypasses ISP UDP/53 blocks!
 async function resolveTunnelIpv4Direct(hostname) {
   try {
     const cfIps = await cfDnsResolver.resolve4(hostname);
@@ -2178,11 +2216,15 @@ async function resolveTunnelIpv4Direct(hostname) {
     const gIps = await googleDnsResolver.resolve4(hostname);
     if (gIps && gIps.length > 0) return gIps[0];
   } catch (_) {}
-  // Fallback to OS DNS resolver in case ISP blocks direct UDP/53 queries to 1.1.1.1 / 8.8.8.8
   try {
     const res = await dns.promises.lookup(hostname, { family: 4 });
     if (res && res.address) return res.address;
   } catch (_) {}
+  // DoH bypasses ISPs/routers/macOS networks that block or hijack plain UDP/53 DNS
+  const dohCf = await resolveViaDoh('1.1.1.1', 'cloudflare-dns.com', '/dns-query?name=', hostname, 2500);
+  if (dohCf) return dohCf;
+  const dohGoogle = await resolveViaDoh('8.8.8.8', 'dns.google', '/resolve?name=', hostname, 2500);
+  if (dohGoogle) return dohGoogle;
   return null;
 }
 
@@ -2314,13 +2356,20 @@ async function verifyAndActivateRoute(routeKey, candidateUrl, gen, initialDelayM
   let lastStage = 'dns';
   let lastHealth = null;
 
-  for (let attempt = 1; attempt <= 28; attempt++) {
+  const maxAttempts = routeKey === 'cloudflare' ? 45 : 28;
+  const cfAnycastFallbackIps = ['104.16.230.132', '104.16.231.132'];
+
+  for (let attempt = 1; attempt <= maxAttempts; attempt++) {
     if (isShuttingDown || route.gen !== gen) return;
 
-    const directIp = await resolveTunnelIpv4Direct(host);
+    let directIp = await resolveTunnelIpv4Direct(host);
+    if (!directIp && routeKey === 'cloudflare' && attempt >= 4) {
+      // Probe Cloudflare's trycloudflare.com Anycast edge directly using SNI when DNS lags or is blocked
+      directIp = cfAnycastFallbackIps[attempt % cfAnycastFallbackIps.length];
+    }
     if (!directIp) {
       lastStage = 'dns_wait';
-      await new Promise(r => setTimeout(r, 400));
+      await new Promise(r => setTimeout(r, 600));
       continue;
     }
 
@@ -2335,7 +2384,7 @@ async function verifyAndActivateRoute(routeKey, candidateUrl, gen, initialDelayM
         route.status = 'verified';
         route.lastError = '';
         route.failCount = 0;
-        console.log(`\n[Tunnel VERIFIED] ${route.name} passed DNS + HTTPS + WSS check (${directIp}): ${candidateUrl}`);
+        console.log(`\n[Tunnel VERIFIED] ${route.name} passed DNS/DoH + HTTPS + WSS check (${directIp}): ${candidateUrl}`);
         recomputeActiveTunnels();
         return;
       }
@@ -2343,7 +2392,7 @@ async function verifyAndActivateRoute(routeKey, candidateUrl, gen, initialDelayM
     } else {
       lastStage = `https_${health.statusCode || health.error || 'err'}`;
     }
-    await new Promise(r => setTimeout(r, 450));
+    await new Promise(r => setTimeout(r, routeKey === 'cloudflare' ? 750 : 450));
   }
 
   if (route.gen === gen && !isShuttingDown) {

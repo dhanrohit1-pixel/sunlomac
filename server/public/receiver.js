@@ -1148,7 +1148,7 @@
       const routeTag = isLhrLink
         ? `LHR SLOW${serverCfError ? `[CF:${serverCfError}]` : ''}`
         : (isRemoteHost ? 'CF' : 'LAN');
-      footerStatusEl.textContent = `v2.6.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
+      footerStatusEl.textContent = `v2.7.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 
