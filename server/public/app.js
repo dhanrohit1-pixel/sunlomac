@@ -1289,9 +1289,8 @@
       tunnelStatusPill.classList.remove('verified', 'error', 'connecting');
       if (hasVerifiedTunnel) {
         if (data.activeProvider === 'localhost.run') {
-          const cfReason = data.cfError ? ` CF:${data.cfError}` : (data.cfStatus ? ` CF:${data.cfStatus}` : '');
-          tunnelStatusPill.textContent = `SSH SLOW${cfReason}`;
-          tunnelStatusPill.classList.add('error');
+          tunnelStatusPill.textContent = 'VERIFIED // ALT LINK';
+          tunnelStatusPill.classList.add('verified');
         } else {
           tunnelStatusPill.textContent = 'VERIFIED // CLOUDFLARE';
           tunnelStatusPill.classList.add('verified');

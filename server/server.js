@@ -35,7 +35,7 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '2.7.0';
+const SERVER_VERSION = '2.8.0';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
@@ -50,7 +50,7 @@ let httpRetryCount = 0;
 // Global Dual-Provider Self-Verifying Tunnel State
 // ---------------------------------------------------------------------------
 let isShuttingDown = false;
-let preferredProvider = 'cloudflare'; // 'cloudflare' | 'lhr'
+let preferredProvider = 'lhr'; // 'cloudflare' | 'lhr' (default: ALT LINK / localhost.run)
 let configuredPublicUrl = '';
 let configuredBackupUrl = '';
 const cfGraceUntil = Date.now() + 90000;
