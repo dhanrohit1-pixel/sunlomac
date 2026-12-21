@@ -54,7 +54,12 @@
   let mp3LastCurrentTime = 0;
   let mp3StallTicks = 0;
   let audioUnlockedByUser = false;
-  let activeTransport = 'ws_pcm'; // 'ws_pcm' | 'ws_mp3' | 'http_mp3'
+  let activeTransport = 'ws_pcm'; // 'ws_pcm' | 'ws_adpcm' | 'ws_mp3' | 'http_mp3'
+  let serverHasFfmpeg = null; // null = unknown, true/false once reported by server
+  let currentInputSampleRate = 48000;
+  let mp3UsesDirectOutput = false;
+  const isSafariBrowser = typeof navigator !== 'undefined' &&
+    /^((?!chrome|chromium|crios|android|edg).)*safari/i.test(navigator.userAgent || '');
   let inputTrimGain = null;
   let preampGain = null;
   let lowCutFilter = null;
@@ -89,7 +94,8 @@
         this.playing = false;
         this.fadeGain = 0;
         this.targetFrames = 4800; // 100ms @ 48kHz
-        this.stepRatio = 48000.0 / sampleRate;
+        this.inputSampleRate = 48000.0;
+        this.stepRatio = this.inputSampleRate / sampleRate;
         this.muteL = false;
         this.muteR = false;
         this.monoCheck = false;
@@ -100,8 +106,18 @@
           const d = e.data;
           if (!d) return;
           if (d.type === 'config') {
+            if (typeof d.inputSampleRate === 'number' && d.inputSampleRate >= 8000 && d.inputSampleRate <= 192000) {
+              if (this.inputSampleRate !== d.inputSampleRate) {
+                this.inputSampleRate = d.inputSampleRate;
+                this.stepRatio = this.inputSampleRate / sampleRate;
+                this.phase = 0;
+              }
+            }
             if (typeof d.bufferMs === 'number') {
-              this.targetFrames = Math.max(1440, Math.min(28800, Math.round(d.bufferMs * 48)));
+              this.targetFrames = Math.max(
+                Math.round(this.inputSampleRate * 0.03),
+                Math.min(Math.round(this.inputSampleRate * 0.60), Math.round((d.bufferMs / 1000.0) * this.inputSampleRate))
+              );
             }
             if (typeof d.muteL === 'boolean') this.muteL = d.muteL;
             if (typeof d.muteR === 'boolean') this.muteR = d.muteR;
@@ -160,7 +176,7 @@
         const outR = out.length > 1 ? out[1] : outL;
         const n = outL.length;
 
-        const prefill = Math.min(this.cap - 1024, Math.max(960, this.targetFrames));
+        const prefill = Math.min(this.cap - 1024, Math.max(Math.round(this.inputSampleRate * 0.02), this.targetFrames));
         if (!this.playing) {
           if (this.avail >= prefill) {
             this.playing = true;
@@ -519,19 +535,34 @@
         });
         mp3AudioEl.addEventListener('error', () => {
           if (activeTransport === 'ws_mp3' && isConnectedAndListening) {
-            console.warn('[SUN LO Receiver] MSE audio element error; switching to direct /stream fallback');
-            activeTransport = 'http_mp3';
+            const nextT = (serverHasFfmpeg === false) ? 'ws_adpcm' : 'http_mp3';
+            console.warn(`[SUN LO Receiver] MSE audio element error; switching to ${nextT}`);
+            activeTransport = nextT;
             if (ws && ws.readyState === WebSocket.OPEN) {
-              try { ws.send(JSON.stringify({ type: 'register_client', role: 'client', transport: 'http_mp3', tier: audioTier })); } catch (_) {}
+              try { ws.send(JSON.stringify({ type: 'register_client', role: 'client', transport: nextT, tier: audioTier })); } catch (_) {}
             }
-            startMp3ReceiverPipeline();
+            if (isPcmLikeTransport(nextT)) {
+              stopMp3Pipeline();
+            } else {
+              startMp3ReceiverPipeline();
+            }
           }
         });
-        try {
-          mp3MediaElementNode = audioCtx.createMediaElementSource(mp3AudioEl);
-          mp3MediaElementNode.connect(inputTrimGain);
-        } catch (err) {
-          console.warn('[SUN LO Receiver] MediaElementSource unavailable, using native audio output:', err);
+        // macOS Safari/WebKit has a long-standing bug where createMediaElementSource() over live MSE/HTTP MP3
+        // outputs complete silence. Route directly to native CoreAudio <audio> output on Safari.
+        if (isSafariBrowser) {
+          mp3UsesDirectOutput = true;
+          syncDirectMp3Volume();
+        } else {
+          try {
+            mp3MediaElementNode = audioCtx.createMediaElementSource(mp3AudioEl);
+            mp3MediaElementNode.connect(inputTrimGain);
+            mp3UsesDirectOutput = false;
+          } catch (err) {
+            mp3UsesDirectOutput = true;
+            syncDirectMp3Volume();
+            console.warn('[SUN LO Receiver] MediaElementSource unavailable, using native audio output:', err);
+          }
         }
       }
     }
@@ -541,12 +572,39 @@
     }
   }
 
+  function syncDirectMp3Volume() {
+    if (!mp3AudioEl || !mp3UsesDirectOutput) return;
+    try {
+      const vol = Math.max(0, Math.min(1, Math.pow(faderReturn, 2.2) * (isPadActive ? 0.1 : 1.0)));
+      mp3AudioEl.volume = (isMuteL && isMuteR) ? 0 : vol;
+      mp3AudioEl.muted = false;
+    } catch (_) {}
+  }
+
+  function stopMp3Pipeline() {
+    mp3StallTicks = 0;
+    mp3Queue = [];
+    if (mp3AudioEl) {
+      try { mp3AudioEl.pause(); mp3AudioEl.removeAttribute('src'); mp3AudioEl.load(); } catch (_) {}
+    }
+    revokeMp3ObjectUrl();
+    mp3MediaSource = null;
+    mp3SourceBuffer = null;
+  }
+
+  function isPcmLikeTransport(t) {
+    return t === 'ws_pcm' || t === 'ws_adpcm';
+  }
+
   function detectPreferredTransport() {
     try {
       const explicit = new URLSearchParams(window.location.search).get('transport');
-      if (explicit === 'ws_pcm' || explicit === 'ws_mp3' || explicit === 'http_mp3') {
+      if (explicit === 'ws_pcm' || explicit === 'ws_adpcm' || explicit === 'ws_mp3' || explicit === 'http_mp3') {
+        if (serverHasFfmpeg === false && (explicit === 'ws_mp3' || explicit === 'http_mp3')) {
+          return 'ws_adpcm';
+        }
         if (explicit === 'ws_mp3' && (typeof MediaSource === 'undefined' || !MediaSource.isTypeSupported('audio/mpeg'))) {
-          return 'http_mp3';
+          return serverHasFfmpeg === false ? 'ws_adpcm' : 'http_mp3';
         }
         return explicit;
       }
@@ -554,8 +612,103 @@
     const h = window.location.hostname || '';
     const isLocal = (h === '127.0.0.1' || h === 'localhost' || /^192\.168\.|^10\.|^172\.(1[6-9]|2\d|3[01])\./.test(h));
     if (isLocal && audioTier === 'realtime') return 'ws_pcm';
+    if (serverHasFfmpeg === false) return 'ws_adpcm';
     if (typeof MediaSource !== 'undefined' && MediaSource.isTypeSupported('audio/mpeg')) return 'ws_mp3';
     return 'http_mp3';
+  }
+
+  // Built-in zero-dependency IMA ADPCM decoder matching server.js SUNLOADP format
+  const IMA_STEP_TABLE = new Int32Array([
+    7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+    50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+    253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+    1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
+    3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
+    11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
+    32767
+  ]);
+  const IMA_INDEX_TABLE = new Int8Array([-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8]);
+
+  function decodeAdpcmPacket(bytes) {
+    if (!bytes || bytes.length < 19) return null;
+    const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
+    const sampleRate = view.getUint16(8, true) * 100;
+    const channels = view.getUint8(10);
+    const frameCount = view.getUint16(12, true);
+    if ((channels !== 1 && channels !== 2) || frameCount <= 0 || sampleRate < 8000) return null;
+
+    const headerSize = 16 + channels * 3;
+    if (bytes.length < headerSize) return null;
+
+    let predL = view.getInt16(16, true);
+    let idxL = view.getUint8(18);
+    if (idxL > 88) idxL = 88;
+    let predR = predL;
+    let idxR = idxL;
+    if (channels === 2) {
+      predR = view.getInt16(19, true);
+      idxR = view.getUint8(21);
+      if (idxR > 88) idxR = 88;
+    }
+
+    const pcm = new Int16Array(frameCount * 2);
+    let off = headerSize;
+
+    const stepDecodeL = (nibble) => {
+      const step = IMA_STEP_TABLE[idxL];
+      let diff = step >> 3;
+      if (nibble & 4) diff += step;
+      if (nibble & 2) diff += (step >> 1);
+      if (nibble & 1) diff += (step >> 2);
+      predL = (nibble & 8) ? (predL - diff) : (predL + diff);
+      if (predL > 32767) predL = 32767;
+      else if (predL < -32768) predL = -32768;
+      idxL += IMA_INDEX_TABLE[nibble];
+      if (idxL < 0) idxL = 0;
+      else if (idxL > 88) idxL = 88;
+      return predL;
+    };
+
+    const stepDecodeR = (nibble) => {
+      const step = IMA_STEP_TABLE[idxR];
+      let diff = step >> 3;
+      if (nibble & 4) diff += step;
+      if (nibble & 2) diff += (step >> 1);
+      if (nibble & 1) diff += (step >> 2);
+      predR = (nibble & 8) ? (predR - diff) : (predR + diff);
+      if (predR > 32767) predR = 32767;
+      else if (predR < -32768) predR = -32768;
+      idxR += IMA_INDEX_TABLE[nibble];
+      if (idxR < 0) idxR = 0;
+      else if (idxR > 88) idxR = 88;
+      return predR;
+    };
+
+    if (channels === 2) {
+      const maxFrames = Math.min(frameCount, bytes.length - off);
+      for (let i = 0; i < maxFrames; i++) {
+        const packed = bytes[off++];
+        pcm[i * 2] = stepDecodeL(packed & 0x0F);
+        pcm[i * 2 + 1] = stepDecodeR((packed >> 4) & 0x0F);
+      }
+      return { buffer: pcm.buffer, sampleRate };
+    } else {
+      let i = 0;
+      while (i < frameCount && off < bytes.length) {
+        const packed = bytes[off++];
+        const s0 = stepDecodeL(packed & 0x0F);
+        pcm[i * 2] = s0;
+        pcm[i * 2 + 1] = s0;
+        i++;
+        if (i < frameCount) {
+          const s1 = stepDecodeL((packed >> 4) & 0x0F);
+          pcm[i * 2] = s1;
+          pcm[i * 2 + 1] = s1;
+          i++;
+        }
+      }
+      return { buffer: pcm.buffer, sampleRate };
+    }
   }
 
   function revokeMp3ObjectUrl() {
@@ -566,8 +719,10 @@
   }
 
   function startMp3ReceiverPipeline() {
+    if (isPcmLikeTransport(activeTransport)) return;
     initAudioContext();
     if (!mp3AudioEl) return;
+    syncDirectMp3Volume();
 
     if (activeTransport === 'http_mp3') {
       revokeMp3ObjectUrl();
@@ -692,6 +847,7 @@
       try {
         audioWorkletNode.port.postMessage({
           type: 'config',
+          inputSampleRate: currentInputSampleRate,
           bufferMs: jitterBufferMs,
           muteL: isMuteL,
           muteR: isMuteR,
@@ -706,7 +862,7 @@
   function updateReceiverConnectionUi() {
     if (sessionIsExpired) return;
     const isCtxRunning = audioCtx && audioCtx.state === 'running';
-    const isMp3Running = (activeTransport === 'ws_pcm') ? true : (mp3AudioEl && (!mp3AudioEl.paused || audioUnlockedByUser));
+    const isMp3Running = isPcmLikeTransport(activeTransport) ? true : (mp3AudioEl && (!mp3AudioEl.paused || audioUnlockedByUser));
     const isAudioActive = isCtxRunning && audioUnlockedByUser && isMp3Running;
     const wsOpen = ws && ws.readyState === WebSocket.OPEN;
     const hasRecentAudio = (performance.now() - lastAudioPacketMs) < 2000;
@@ -756,15 +912,20 @@
         silentSrc.start(0);
       } catch (_) {}
     }
-    if (activeTransport !== 'ws_pcm') {
+    if (!isPcmLikeTransport(activeTransport)) {
       if (!mp3AudioEl || !mp3AudioEl.src || (activeTransport === 'ws_mp3' && (!mp3MediaSource || mp3MediaSource.readyState === 'closed'))) {
         startMp3ReceiverPipeline();
       }
       if (mp3AudioEl) {
+        syncDirectMp3Volume();
         try {
           if (mp3AudioEl.buffered && mp3AudioEl.buffered.length > 0) {
             const idx = mp3AudioEl.buffered.length - 1;
-            mp3AudioEl.currentTime = Math.max(mp3AudioEl.buffered.start(idx), mp3AudioEl.buffered.end(idx) - 0.15);
+            const start = mp3AudioEl.buffered.start(idx);
+            const end = mp3AudioEl.buffered.end(idx);
+            if ((end - start) > 0.35) {
+              mp3AudioEl.currentTime = Math.max(start, end - 0.15);
+            }
           }
           mp3AudioEl.play().catch(() => {});
         } catch (_) {}
@@ -997,8 +1158,10 @@
         activeTransport = detectPreferredTransport();
         updateReceiverConnectionUi();
         activeWs.send(JSON.stringify({ type: 'register_client', role: 'client', transport: activeTransport, tier: audioTier }));
-        if (activeTransport !== 'ws_pcm') {
+        if (!isPcmLikeTransport(activeTransport)) {
           startMp3ReceiverPipeline();
+        } else {
+          stopMp3Pipeline();
         }
 
         if (pingInterval) clearInterval(pingInterval);
@@ -1055,10 +1218,33 @@
 
             if (data.type === 'handshake') {
               hostTcpLive = Boolean(data.live);
+              if (typeof data.ffmpegAvailable === 'boolean') {
+                serverHasFfmpeg = data.ffmpegAvailable;
+              }
+              if (typeof data.effectiveTransport === 'string' && data.effectiveTransport) {
+                activeTransport = data.effectiveTransport;
+                if (isPcmLikeTransport(activeTransport)) {
+                  stopMp3Pipeline();
+                } else {
+                  startMp3ReceiverPipeline();
+                }
+              }
               if (data.tier) applyTierFromRemote(data.tier, data.tierLabel);
               if (data.controlState) {
                 for (const k of Object.keys(data.controlState)) {
                   applyControlState(k, data.controlState[k]);
+                }
+              }
+              updateReceiverConnectionUi();
+            } else if (data.type === 'transport_fallback') {
+              if (typeof data.ffmpegAvailable === 'boolean') {
+                serverHasFfmpeg = data.ffmpegAvailable;
+              }
+              if (typeof data.transport === 'string' && data.transport) {
+                console.log(`[SUN LO Receiver] Server switched transport to ${data.transport} (${data.reason || 'fallback'})`);
+                activeTransport = data.transport;
+                if (isPcmLikeTransport(activeTransport)) {
+                  stopMp3Pipeline();
                 }
               }
               updateReceiverConnectionUi();
@@ -1099,8 +1285,27 @@
           if (bytes.length > 8 && bytes[0] === 0x53 && bytes[1] === 0x55 && bytes[2] === 0x4E && bytes[3] === 0x4C &&
               bytes[4] === 0x4F && bytes[5] === 0x4D && bytes[6] === 0x50 && bytes[7] === 0x33) {
             pushMp3Chunk(bytes.subarray(8));
+          // Check for 8-byte "SUNLOADP" built-in IMA ADPCM header (zero-ffmpeg universal compressed audio)
+          } else if (bytes.length > 16 && bytes[0] === 0x53 && bytes[1] === 0x55 && bytes[2] === 0x4E && bytes[3] === 0x4C &&
+              bytes[4] === 0x4F && bytes[5] === 0x41 && bytes[6] === 0x44 && bytes[7] === 0x50) {
+            if (activeTransport !== 'ws_adpcm') {
+              activeTransport = 'ws_adpcm';
+              stopMp3Pipeline();
+            }
+            const decoded = decodeAdpcmPacket(bytes);
+            if (decoded && decoded.buffer) {
+              if (decoded.sampleRate !== currentInputSampleRate) {
+                currentInputSampleRate = decoded.sampleRate;
+                syncWorkletConfig();
+              }
+              playStreamingPcmChunk(decoded.buffer, decoded.sampleRate);
+            }
           } else {
-            playStreamingPcmChunk(event.data);
+            if (currentInputSampleRate !== 48000) {
+              currentInputSampleRate = 48000;
+              syncWorkletConfig();
+            }
+            playStreamingPcmChunk(event.data, 48000);
           }
           updateReceiverConnectionUi();
         }
@@ -1179,7 +1384,8 @@
   // -------------------------------------------------------------------------
   // 4. Low-Latency Jitter Buffer Playout & Peak Extraction
   // -------------------------------------------------------------------------
-  function playStreamingPcmChunk(arrayBuffer) {
+  function playStreamingPcmChunk(arrayBuffer, inputRate) {
+    const sampleRate = (typeof inputRate === 'number' && inputRate >= 8000) ? inputRate : currentInputSampleRate;
     const int16 = new Int16Array(arrayBuffer);
     const numFrames = (int16.length >> 1);
     if (numFrames <= 0) return;
@@ -1234,7 +1440,7 @@
     const mergedFrames = (pcm.length >> 1);
     if (mergedFrames <= 0) return;
 
-    const buffer = audioCtx.createBuffer(2, mergedFrames, 48000);
+    const buffer = audioCtx.createBuffer(2, mergedFrames, sampleRate);
     const leftCh = buffer.getChannelData(0);
     const rightCh = buffer.getChannelData(1);
 
@@ -1307,10 +1513,10 @@
       if (ws && ws.readyState === WebSocket.OPEN) {
         try { ws.send(JSON.stringify({ type: 'register_client', role: 'client', transport: activeTransport, tier: newTier })); } catch (_) {}
       }
-      if (activeTransport !== 'ws_pcm') {
+      if (!isPcmLikeTransport(activeTransport)) {
         startMp3ReceiverPipeline();
-      } else if (mp3AudioEl) {
-        try { mp3AudioEl.pause(); } catch (_) {}
+      } else {
+        stopMp3Pipeline();
       }
     }
 
@@ -1467,6 +1673,7 @@
       const vol = Math.pow(v, 2.5) * 1.5;
       masterGain.gain.setValueAtTime(vol, audioCtx.currentTime);
     }
+    syncDirectMp3Volume();
   }, 'faderReturn');
 
   // Push Buttons
@@ -1478,6 +1685,7 @@
         const padMult = isPadActive ? 0.1 : 1.0;
         inputTrimGain.gain.setValueAtTime(Math.pow(10, inputTrimDb / 20.0) * padMult, audioCtx.currentTime);
       }
+      syncDirectMp3Volume();
     });
   }
 
@@ -1569,7 +1777,8 @@
 
       // If WebSocket is already auto-connected and user clicked CLICK TO HEAR AUDIO, stay live & play immediately
       if (wsOpen && isConnectedAndListening) {
-        if (activeTransport !== 'ws_pcm' && mp3AudioEl && mp3AudioEl.paused) {
+        if (!isPcmLikeTransport(activeTransport) && mp3AudioEl && mp3AudioEl.paused) {
+          syncDirectMp3Volume();
           try { mp3AudioEl.play().catch(() => {}); } catch (_) {}
         }
         updateReceiverConnectionUi();
@@ -1733,6 +1942,9 @@
   // 8. Launch Systems & Session Validity Check
   // -------------------------------------------------------------------------
   const bootStatus = (typeof window !== 'undefined' && window.__SUNLO_BOOT_STATUS__) ? window.__SUNLO_BOOT_STATUS__ : null;
+  if (bootStatus && typeof bootStatus.ffmpegAvailable === 'boolean') {
+    serverHasFfmpeg = bootStatus.ffmpegAvailable;
+  }
   if (!currentSessionId && bootStatus && bootStatus.sessionId) {
     currentSessionId = bootStatus.sessionId;
   }
@@ -1779,7 +1991,7 @@
     if (ev && ev.target && typeof ev.target.closest === 'function' && ev.target.closest('#btnConnectStream')) {
       return;
     }
-    const needMp3Play = (activeTransport !== 'ws_pcm' && mp3AudioEl && mp3AudioEl.paused);
+    const needMp3Play = (!isPcmLikeTransport(activeTransport) && mp3AudioEl && mp3AudioEl.paused);
     if (!audioUnlockedByUser || (audioCtx && audioCtx.state === 'suspended') || needMp3Play) {
       unlockAudioEngine();
     }

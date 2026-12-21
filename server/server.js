@@ -289,6 +289,23 @@ function expireSession(sessionId) {
   }
 }
 
+function findMp3SyncOffset(buf) {
+  if (!buf || buf.length < 4) return 0;
+  for (let i = 0; i <= buf.length - 4; i++) {
+    if (buf[i] === 0xFF && (buf[i + 1] & 0xE0) === 0xE0 && (buf[i + 1] & 0x18) !== 0x08 && (buf[i + 1] & 0x06) !== 0x00) {
+      return i;
+    }
+  }
+  return 0;
+}
+
+function getAlignedRecentChunks(tier) {
+  if (!tier || !tier.recentChunks || tier.recentChunks.length === 0) return [];
+  const merged = Buffer.concat(tier.recentChunks);
+  const offset = findMp3SyncOffset(merged);
+  return offset > 0 ? [merged.subarray(offset)] : [merged];
+}
+
 function pushRecentChunk(session, tierKey, chunk) {
   const tier = session.streamTiers[tierKey];
   tier.recentChunks.push(chunk);
@@ -302,6 +319,142 @@ function pushRecentChunk(session, tierKey, chunk) {
 
 const WS_MAGIC_MP3 = Buffer.from('SUNLOMP3', 'ascii');
 const WS_MAGIC_ADPCM = Buffer.from('SUNLOADP', 'ascii');
+
+// Built-in zero-dependency IMA ADPCM encoder (4:1 compression, self-contained packets)
+const IMA_STEP_TABLE = new Int32Array([
+  7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
+  50, 55, 60, 66, 73, 80, 88, 97, 107, 118, 130, 143, 157, 173, 190, 209, 230,
+  253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963,
+  1060, 1166, 1282, 1411, 1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327,
+  3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442,
+  11487, 12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794,
+  32767
+]);
+const IMA_INDEX_TABLE = new Int8Array([-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8]);
+
+function imaEncodeSample(sample, state) {
+  let predictor = state.pred;
+  let index = state.idx;
+  let step = IMA_STEP_TABLE[index];
+  let diff = sample - predictor;
+  let nibble = 0;
+  if (diff < 0) {
+    nibble = 8;
+    diff = -diff;
+  }
+  let delta = step >> 3;
+  if (diff >= step) {
+    nibble |= 4;
+    diff -= step;
+    delta += step;
+  }
+  if (diff >= (step >> 1)) {
+    nibble |= 2;
+    diff -= (step >> 1);
+    delta += (step >> 1);
+  }
+  if (diff >= (step >> 2)) {
+    nibble |= 1;
+    delta += (step >> 2);
+  }
+  predictor = (nibble & 8) ? (predictor - delta) : (predictor + delta);
+  if (predictor > 32767) predictor = 32767;
+  else if (predictor < -32768) predictor = -32768;
+  index += IMA_INDEX_TABLE[nibble];
+  if (index < 0) index = 0;
+  else if (index > 88) index = 88;
+  state.pred = predictor;
+  state.idx = index;
+  return nibble;
+}
+
+function getOrCreateAdpcmState(session, profileKey) {
+  if (!session.adpcmStates) session.adpcmStates = {};
+  if (!session.adpcmStates[profileKey]) {
+    session.adpcmStates[profileKey] = {
+      l: { pred: 0, idx: 0 },
+      r: { pred: 0, idx: 0 }
+    };
+  }
+  return session.adpcmStates[profileKey];
+}
+
+/**
+ * Encode stereo 48kHz s16le PCM into a self-contained SUNLOADP packet:
+ *   [0..7]   "SUNLOADP"
+ *   [8..9]   sampleRate / 100 (uint16 LE) -> 480 = 48kHz, 240 = 24kHz
+ *   [10]     channels (1 or 2)
+ *   [11]     reserved (0)
+ *   [12..13] frameCount (uint16 LE)
+ *   [14..15] flags (uint16 LE, 0)
+ *   [16..]   per-channel initial state: int16 LE predictor + uint8 stepIndex (3 bytes/ch)
+ *   [..]     packed 4-bit nibbles (stereo: byte = (nibbleR << 4) | nibbleL; mono: 2 frames/byte)
+ */
+function encodeAdpcmPacket(session, pcmBuf, profile) {
+  const inputFrames = Math.floor(pcmBuf.length / 4);
+  if (inputFrames <= 0) return null;
+
+  const isDownsample2 = profile === 'eco_stereo' || profile === 'eco_mono';
+  const isMono = profile === 'eco_mono';
+  const outRate = isDownsample2 ? Math.round(SAMPLE_RATE / 2) : SAMPLE_RATE;
+  const outCh = isMono ? 1 : 2;
+  const outFrames = isDownsample2 ? Math.floor(inputFrames / 2) : inputFrames;
+  if (outFrames <= 0) return null;
+
+  const st = getOrCreateAdpcmState(session, profile);
+  const headerSize = 16 + outCh * 3;
+  const payloadBytes = isMono ? Math.ceil(outFrames / 2) : outFrames;
+  const out = Buffer.allocUnsafe(headerSize + payloadBytes);
+
+  WS_MAGIC_ADPCM.copy(out, 0);
+  out.writeUInt16LE(Math.round(outRate / 100), 8);
+  out.writeUInt8(outCh, 10);
+  out.writeUInt8(0, 11);
+  out.writeUInt16LE(outFrames, 12);
+  out.writeUInt16LE(0, 14);
+
+  out.writeInt16LE(st.l.pred, 16);
+  out.writeUInt8(st.l.idx, 18);
+  if (outCh === 2) {
+    out.writeInt16LE(st.r.pred, 19);
+    out.writeUInt8(st.r.idx, 21);
+  }
+
+  let off = headerSize;
+  if (outCh === 2) {
+    for (let i = 0; i < outFrames; i++) {
+      let sL, sR;
+      if (isDownsample2) {
+        const b = i * 8;
+        sL = (pcmBuf.readInt16LE(b) + pcmBuf.readInt16LE(b + 4)) >> 1;
+        sR = (pcmBuf.readInt16LE(b + 2) + pcmBuf.readInt16LE(b + 6)) >> 1;
+      } else {
+        const b = i * 4;
+        sL = pcmBuf.readInt16LE(b);
+        sR = pcmBuf.readInt16LE(b + 2);
+      }
+      const nL = imaEncodeSample(sL, st.l);
+      const nR = imaEncodeSample(sR, st.r);
+      out[off++] = (nR << 4) | nL;
+    }
+  } else {
+    let i = 0;
+    while (i < outFrames) {
+      const b0 = i * 8;
+      const m0 = (pcmBuf.readInt16LE(b0) + pcmBuf.readInt16LE(b0 + 2) + pcmBuf.readInt16LE(b0 + 4) + pcmBuf.readInt16LE(b0 + 6)) >> 2;
+      const n0 = imaEncodeSample(m0, st.l);
+      let n1 = 0;
+      if (i + 1 < outFrames) {
+        const b1 = (i + 1) * 8;
+        const m1 = (pcmBuf.readInt16LE(b1) + pcmBuf.readInt16LE(b1 + 2) + pcmBuf.readInt16LE(b1 + 4) + pcmBuf.readInt16LE(b1 + 6)) >> 2;
+        n1 = imaEncodeSample(m1, st.l);
+      }
+      out[off++] = (n1 << 4) | n0;
+      i += 2;
+    }
+  }
+  return out;
+}
 
 function flushTierWsBatch(tier) {
   if (tier.wsBatchTimer) {
@@ -380,9 +533,82 @@ function getFfmpegPath() {
   return 'ffmpeg';
 }
 
+let ffmpegResolvedPath = getFfmpegPath();
+let ffmpegAvailable = false;
+
+function detectFfmpegAvailability() {
+  if (process.env.DISABLE_FFMPEG === '1') {
+    ffmpegAvailable = false;
+    console.log('[Codec Engine] DISABLE_FFMPEG=1 set — using built-in IMA ADPCM (ws_adpcm).');
+    return false;
+  }
+  ffmpegResolvedPath = getFfmpegPath();
+  try {
+    execFileSync(ffmpegResolvedPath, ['-version'], {
+      stdio: 'ignore',
+      timeout: 3000,
+      windowsHide: true
+    });
+    ffmpegAvailable = true;
+    console.log(`[Codec Engine] FFmpeg verified: ${ffmpegResolvedPath} (MP3 64k/128k/320k + IMA ADPCM ready)`);
+    return true;
+  } catch (_) {
+    ffmpegAvailable = false;
+    console.log('[Codec Engine] FFmpeg not found — using built-in zero-dependency IMA ADPCM fallback (ws_adpcm).');
+    return false;
+  }
+}
+detectFfmpegAvailability();
+
+function transitionSessionToAdpcmFallback(session, reason) {
+  if (!session) return;
+  const fallbackMsg = JSON.stringify({
+    type: 'transport_fallback',
+    transport: 'ws_adpcm',
+    codec: 'adpcm',
+    reason: reason || 'ffmpeg_unavailable',
+    ffmpegAvailable: false
+  });
+
+  for (const tierKey of Object.keys(session.streamTiers)) {
+    const tier = session.streamTiers[tierKey];
+    if (tier.wsBatchTimer) {
+      clearTimeout(tier.wsBatchTimer);
+      tier.wsBatchTimer = null;
+    }
+    tier.wsBatchChunks = [];
+    tier.wsBatchBytes = 0;
+
+    for (const c of tier.wsListeners) {
+      c.transport = 'ws_adpcm';
+      if (c.readyState === 1) {
+        try { c.send(fallbackMsg); } catch (_) {}
+      }
+    }
+    tier.wsListeners.clear();
+
+    for (const res of tier.listeners) {
+      try {
+        if (!res.headersSent) {
+          res.writeHead(503, { 'Content-Type': 'application/json' });
+          res.end(JSON.stringify({ error: 'mp3_unavailable', fallback: 'ws_adpcm' }));
+        } else {
+          res.end();
+        }
+      } catch (_) {}
+    }
+    tier.listeners.clear();
+  }
+}
+
 function spawnTranscoder(session, tierKey) {
+  if (!ffmpegAvailable) {
+    transitionSessionToAdpcmFallback(session, 'ffmpeg_unavailable');
+    return;
+  }
   const tier = session.streamTiers[tierKey];
   const ffmpegArgs = [
+    '-loglevel', 'error',
     '-f', 's16le',
     '-ar', String(SAMPLE_RATE),
     '-ac', String(CHANNELS),
@@ -401,21 +627,43 @@ function spawnTranscoder(session, tierKey) {
     'pipe:1'
   ];
 
-  const ff = spawn(getFfmpegPath(), ffmpegArgs, {
-    stdio: ['pipe', 'pipe', 'pipe'],
-    windowsHide: true
-  });
+  let ff;
+  try {
+    ff = spawn(ffmpegResolvedPath, ffmpegArgs, {
+      stdio: ['pipe', 'pipe', 'pipe'],
+      windowsHide: true
+    });
+  } catch (err) {
+    console.error(`[FFmpeg Spawn Error - Session ${session.id} ${tierKey}]`, err.message);
+    ffmpegAvailable = false;
+    transitionSessionToAdpcmFallback(session, 'ffmpeg_spawn_error');
+    return;
+  }
 
   tier.ffmpeg = ff;
+
+  // Always drain stderr so FFmpeg never deadlocks on a full 64KB OS pipe buffer
+  if (ff.stderr) {
+    let loggedErr = false;
+    ff.stderr.on('data', (d) => {
+      if (!loggedErr) {
+        loggedErr = true;
+        console.warn(`[FFmpeg stderr - Session ${session.id} ${tierKey}]`, d.toString().trim().slice(0, 240));
+      }
+    });
+  }
+  if (ff.stdin) {
+    ff.stdin.on('error', () => {});
+  }
 
   ff.on('error', (err) => {
     console.error(`[FFmpeg Error - Session ${session.id} ${tierKey}]`, err.message);
     if (tier.ffmpeg === ff) tier.ffmpeg = null;
-    if (err && err.code === 'ENOENT') {
-      for (const c of tier.wsListeners) {
-        c.transport = 'ws_pcm';
+    if (err && (err.code === 'ENOENT' || err.code === 'EACCES')) {
+      ffmpegAvailable = false;
+      for (const s of sessions.values()) {
+        transitionSessionToAdpcmFallback(s, err.code);
       }
-      tier.wsListeners.clear();
     }
   });
 
@@ -544,17 +792,46 @@ const tcpServer = net.createServer((socket) => {
     session.wsPcmBytes = 0;
 
     if (session.wsClients.size > 0) {
+      let cachedAdpcmHq = null;
+      let cachedAdpcmEcoStereo = null;
+      let cachedAdpcmEcoMono = null;
+
       for (const ws of session.wsClients) {
         if (ws.isBroadcaster) continue;
+        if (ws.readyState !== 1) continue;
         // Skip pushing heavy 1,536 kbps raw PCM to clients using compressed MP3 or HTTP stream transport
         if (ws.transport === 'ws_mp3' || ws.transport === 'http_mp3') continue;
-        if (ws.readyState === 1) {
-          if (ws.bufferedAmount > 384 * 1024) continue;
-          try {
-            ws.send(payload, { binary: true });
-          } catch (_) {
-            session.wsClients.delete(ws);
+
+        if (ws.transport === 'ws_adpcm') {
+          if (ws.bufferedAmount > 160 * 1024) continue;
+          const hostHdr = String(ws.clientHost || '');
+          const isLhr = hostHdr.includes('.lhr.') || hostHdr.includes('localhost.run');
+          let packet = null;
+          if (isLhr) {
+            if (!cachedAdpcmEcoMono) cachedAdpcmEcoMono = encodeAdpcmPacket(session, payload, 'eco_mono');
+            packet = cachedAdpcmEcoMono;
+          } else if (ws.requestedTier === '128k') {
+            if (!cachedAdpcmEcoStereo) cachedAdpcmEcoStereo = encodeAdpcmPacket(session, payload, 'eco_stereo');
+            packet = cachedAdpcmEcoStereo;
+          } else {
+            if (!cachedAdpcmHq) cachedAdpcmHq = encodeAdpcmPacket(session, payload, 'hq_stereo');
+            packet = cachedAdpcmHq;
           }
+          if (packet) {
+            try {
+              ws.send(packet, { binary: true });
+            } catch (_) {
+              session.wsClients.delete(ws);
+            }
+          }
+          continue;
+        }
+
+        if (ws.bufferedAmount > 384 * 1024) continue;
+        try {
+          ws.send(payload, { binary: true });
+        } catch (_) {
+          session.wsClients.delete(ws);
         }
       }
     }
@@ -626,12 +903,14 @@ const tcpServer = net.createServer((socket) => {
     }
 
     // 3. HTTP & WebSocket Compressed MP3 PATH: Route to FFmpeg transcoders for active tiers
-    for (const key of Object.keys(session.streamTiers)) {
-      const tier = session.streamTiers[key];
-      if ((tier.listeners && tier.listeners.size > 0) || (tier.wsListeners && tier.wsListeners.size > 0)) {
-        if (!tier.ffmpeg) spawnTranscoder(session, key);
-        if (tier.ffmpeg && tier.ffmpeg.stdin && !tier.ffmpeg.stdin.destroyed) {
-          try { tier.ffmpeg.stdin.write(alignedChunk); } catch (_) {}
+    if (ffmpegAvailable) {
+      for (const key of Object.keys(session.streamTiers)) {
+        const tier = session.streamTiers[key];
+        if ((tier.listeners && tier.listeners.size > 0) || (tier.wsListeners && tier.wsListeners.size > 0)) {
+          if (!tier.ffmpeg) spawnTranscoder(session, key);
+          if (tier.ffmpeg && tier.ffmpeg.stdin && !tier.ffmpeg.stdin.destroyed) {
+            try { tier.ffmpeg.stdin.write(alignedChunk); } catch (_) {}
+          }
         }
       }
     }
@@ -781,6 +1060,7 @@ try {
 } catch (_) {}
 
 let bundledReceiverTemplateCache = null;
+const bundledReceiverCompressedCache = new Map();
 
 function getBundledReceiverTemplate() {
   const htmlPath = path.join(PUBLIC_DIR, 'receiver.html');
@@ -793,7 +1073,7 @@ function getBundledReceiverTemplate() {
   const key = `${sHtml.mtimeMs}|${sCss.mtimeMs}|${sJs.mtimeMs}`;
 
   if (bundledReceiverTemplateCache && bundledReceiverTemplateCache.key === key) {
-    return bundledReceiverTemplateCache.html;
+    return bundledReceiverTemplateCache;
   }
 
   let html = fs.readFileSync(htmlPath, 'utf8');
@@ -817,8 +1097,9 @@ function getBundledReceiverTemplate() {
     .replace('</head>', `<!--SUNLO_BOOT_SCRIPT-->\n<style>${css}</style>\n</head>`)
     .replace(/<script\s+src="receiver\.js"><\/script>/i, `<script>${js}</script>\n${deferredFonts}`);
 
+  bundledReceiverCompressedCache.clear();
   bundledReceiverTemplateCache = { key, html };
-  return html;
+  return bundledReceiverTemplateCache;
 }
 
 function sendBundledReceiverHtml(req, res) {
@@ -836,6 +1117,7 @@ function sendBundledReceiverHtml(req, res) {
           sessionId: reqSessionParam,
           expired: true,
           active: false,
+          ffmpegAvailable,
           message: 'This session has expired, please ask the host for a new link'
         };
       } else {
@@ -844,6 +1126,7 @@ function sendBundledReceiverHtml(req, res) {
           sessionId: s.id,
           active: s.active && (s.tcpSocket !== null || hasActiveBroadcasterWs(s)),
           expired: false,
+          ffmpegAvailable,
           tier: s.streamTier,
           daw: s.dawMetadata
         };
@@ -856,18 +1139,36 @@ function sendBundledReceiverHtml(req, res) {
           sessionId: live.id,
           active: live.active && (live.tcpSocket !== null || hasActiveBroadcasterWs(live)),
           expired: false,
+          ffmpegAvailable,
           tier: live.streamTier,
           daw: live.dawMetadata
         };
       }
     }
 
-    const bootScript = `<script>window.__SUNLO_BOOT_STATUS__=${JSON.stringify(bootStatus)};</script>`;
-    const fullHtml = getBundledReceiverTemplate().replace('<!--SUNLO_BOOT_SCRIPT-->', bootScript);
-    const rawBuf = Buffer.from(fullHtml, 'utf8');
+    const tpl = getBundledReceiverTemplate();
+    const bootJson = JSON.stringify(bootStatus);
+    const cacheKey = `${tpl.key}|${bootJson}`;
+    let entry = bundledReceiverCompressedCache.get(cacheKey);
+    if (!entry) {
+      const bootScript = `<script>window.__SUNLO_BOOT_STATUS__=${bootJson};</script>`;
+      const raw = Buffer.from(tpl.html.replace('<!--SUNLO_BOOT_SCRIPT-->', bootScript), 'utf8');
+      entry = {
+        raw,
+        gzip: zlib.gzipSync(raw, { level: 6 }),
+        br: zlib.brotliCompressSync(raw, {
+          params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 5 }
+        })
+      };
+      if (bundledReceiverCompressedCache.size > 32) {
+        const oldestKey = bundledReceiverCompressedCache.keys().next().value;
+        bundledReceiverCompressedCache.delete(oldestKey);
+      }
+      bundledReceiverCompressedCache.set(cacheKey, entry);
+    }
 
     const ae = String(req.headers['accept-encoding'] || '');
-    let payload = rawBuf;
+    let payload = entry.raw;
     res.setHeader('Content-Type', 'text/html; charset=utf-8');
     res.setHeader('Vary', 'Accept-Encoding');
     res.setHeader('Cache-Control', 'no-store, no-cache, must-revalidate, max-age=0');
@@ -875,12 +1176,10 @@ function sendBundledReceiverHtml(req, res) {
 
     if (/\bbr\b/i.test(ae)) {
       res.setHeader('Content-Encoding', 'br');
-      payload = zlib.brotliCompressSync(rawBuf, {
-        params: { [zlib.constants.BROTLI_PARAM_QUALITY]: 4 }
-      });
+      payload = entry.br;
     } else if (/\bgzip\b/i.test(ae)) {
       res.setHeader('Content-Encoding', 'gzip');
-      payload = zlib.gzipSync(rawBuf, { level: 5 });
+      payload = entry.gzip;
     }
 
     res.setHeader('Content-Length', payload.length);
@@ -1072,13 +1371,31 @@ wss.on('connection', (ws, req) => {
   ws.clientHost = hostHdr;
   ws.transport = isBroadcaster
     ? 'broadcaster'
-    : (urlTransport || (isLocalHostHeader ? 'ws_pcm' : 'ws_mp3'));
+    : (urlTransport || (isLocalHostHeader ? 'ws_pcm' : (ffmpegAvailable ? 'ws_mp3' : 'ws_adpcm')));
+  if (!isBroadcaster && !ffmpegAvailable && (ws.transport === 'ws_mp3' || ws.transport === 'http_mp3')) {
+    ws.transport = 'ws_adpcm';
+  }
   ws.requestedTier = urlTier || session.streamTier || 'realtime';
   session.wsClients.add(ws);
 
   ws.assignWsMp3Subscription = () => {
     for (const key of Object.keys(session.streamTiers)) {
       session.streamTiers[key].wsListeners.delete(ws);
+    }
+    if (!ws.isBroadcaster && (ws.transport === 'ws_mp3' || ws.transport === 'http_mp3') && !ffmpegAvailable) {
+      ws.transport = 'ws_adpcm';
+      if (ws.readyState === 1) {
+        try {
+          ws.send(JSON.stringify({
+            type: 'transport_fallback',
+            transport: 'ws_adpcm',
+            codec: 'adpcm',
+            reason: 'ffmpeg_unavailable',
+            ffmpegAvailable: false
+          }));
+        } catch (_) {}
+      }
+      return;
     }
     if (!ws.isBroadcaster && ws.transport === 'ws_mp3') {
       const targetKey = (ws.clientHost.includes('.lhr.') || ws.clientHost.includes('localhost.run'))
@@ -1087,8 +1404,9 @@ wss.on('connection', (ws, req) => {
       const tier = session.streamTiers[targetKey];
       if (tier) {
         tier.wsListeners.add(ws);
-        if (tier.recentChunks.length > 0) {
-          try { ws.send(Buffer.concat([WS_MAGIC_MP3, ...tier.recentChunks]), { binary: true }); } catch (_) {}
+        const aligned = getAlignedRecentChunks(tier);
+        if (aligned.length > 0) {
+          try { ws.send(Buffer.concat([WS_MAGIC_MP3, ...aligned]), { binary: true }); } catch (_) {}
         }
       }
     }
@@ -1099,7 +1417,7 @@ wss.on('connection', (ws, req) => {
   const listenerCount = Array.from(session.wsClients).filter(c => !c.isBroadcaster).length
     + session.streamTiers.low.listeners.size + session.streamTiers.hq.listeners.size;
 
-  console.log(`[WebSocket] ${isBroadcaster ? 'Broadcaster' : 'Listener'} joined Session ${session.id}. Listeners: ${listenerCount}`);
+  console.log(`[WebSocket] ${isBroadcaster ? 'Broadcaster' : 'Listener'} joined Session ${session.id} (transport=${ws.transport}, ffmpeg=${ffmpegAvailable}). Listeners: ${listenerCount}`);
 
   ws.send(JSON.stringify({
     type: 'handshake',
@@ -1107,6 +1425,8 @@ wss.on('connection', (ws, req) => {
     rate: SAMPLE_RATE,
     channels: CHANNELS,
     format: 's16le',
+    ffmpegAvailable,
+    effectiveTransport: ws.transport,
     tier: session.streamTier,
     tierLabel: session.streamTier === 'realtime'
       ? '48.0 kHz | 24-BIT LOSSLESS'
@@ -1151,7 +1471,11 @@ wss.on('connection', (ws, req) => {
           console.log(`[WebSocket] Client registered as BROADCASTER for Session ${session.id}.`);
         } else if (data.type === 'register_client' || data.role === 'client') {
           ws.isBroadcaster = false;
-          if (typeof data.transport === 'string') ws.transport = data.transport;
+          if (typeof data.transport === 'string') {
+            ws.transport = (!ffmpegAvailable && (data.transport === 'ws_mp3' || data.transport === 'http_mp3'))
+              ? 'ws_adpcm'
+              : data.transport;
+          }
           if (typeof data.tier === 'string') ws.requestedTier = data.tier;
           assignWsMp3Subscription();
         } else if (data.type === 'set_tier' || data.type === 'request_tier' || data.type === 'client_set_tier') {
@@ -1259,6 +1583,15 @@ app.get('/stream', (req, res) => {
     : ((requestedQuality === '96k' || requestedQuality === 'eco') ? 'eco' : 'low');
   const tier = session.streamTiers[tierKey];
 
+  if (!ffmpegAvailable) {
+    res.writeHead(503, {
+      'Content-Type': 'application/json',
+      'Access-Control-Allow-Origin': '*',
+      'Cache-Control': 'no-cache, no-store, must-revalidate, max-age=0'
+    });
+    return res.end(JSON.stringify({ error: 'mp3_unavailable', fallback: 'ws_adpcm' }));
+  }
+
   res.writeHead(200, {
     'Content-Type': 'audio/mpeg',
     'Transfer-Encoding': 'chunked',
@@ -1271,8 +1604,9 @@ app.get('/stream', (req, res) => {
     'Access-Control-Allow-Origin': '*'
   });
 
-  if (tier.recentChunks.length > 0) {
-    for (const chunk of tier.recentChunks) {
+  const aligned = getAlignedRecentChunks(tier);
+  if (aligned.length > 0) {
+    for (const chunk of aligned) {
       try { res.write(chunk); } catch (_) { return; }
     }
   }
@@ -2007,6 +2341,7 @@ app.get('/health', (req, res) => {
     tcpPort: TCP_PORT,
     httpListening,
     httpPort: HTTP_PORT,
+    ffmpegAvailable,
     tunnelStatus: getTunnelStatusSummary(),
     hasTunnel: Boolean(configuredPublicUrl),
     timestamp: new Date().toISOString()

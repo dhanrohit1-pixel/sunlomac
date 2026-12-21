@@ -135,10 +135,31 @@ fetch_cf_arch() {
     rm -rf "$tmp"
 }
 
+fetch_ffmpeg_arch() {
+    local farch="$1"
+    local tmp_file
+    tmp_file="$(mktemp "${TMPDIR:-/tmp}/ffmpeg_${farch}.XXXXXX")"
+    echo "  Fetching static ffmpeg (${farch})..."
+    if curl -fSL --retry 2 --max-time 120 -o "$tmp_file" "https://github.com/eugeneware/ffmpeg-static/releases/download/b6.1.1/darwin-${farch}"; then
+        if [ -s "$tmp_file" ]; then
+            mv -f "$tmp_file" "$STAGE_SVR/bin/ffmpeg-${farch}"
+            chmod +x "$STAGE_SVR/bin/ffmpeg-${farch}"
+            codesign --force --sign - "$STAGE_SVR/bin/ffmpeg-${farch}" || true
+            echo "  Bundled static ffmpeg (${farch}): $(ls -lh "$STAGE_SVR/bin/ffmpeg-${farch}" | awk '{print $5}')"
+            return 0
+        fi
+    fi
+    rm -f "$tmp_file"
+    echo "  WARN: Could not fetch static ffmpeg (${farch}) — built-in IMA ADPCM fallback will handle streaming."
+    return 0
+}
+
 fetch_node_arch "darwin-arm64"
 fetch_node_arch "darwin-x64"
 fetch_cf_arch "arm64"
 fetch_cf_arch "amd64"
+fetch_ffmpeg_arch "arm64"
+fetch_ffmpeg_arch "x64"
 
 # 4. Create postinstall script (picks native node/cloudflared, trims unused arch, clears quarantine, resets AU cache)
 cat > "$SCRIPTS_DIR/postinstall" << 'EOF'
@@ -151,15 +172,17 @@ UNAME_ARCH="$(uname -m)"
 if [ "$HW_ARM64" = "1" ] || [ "$UNAME_ARCH" = "arm64" ]; then
     [ -x "$SVR_BIN/node-darwin-arm64" ] && mv -f "$SVR_BIN/node-darwin-arm64" "$SVR_BIN/node"
     [ -x "$SVR_BIN/cloudflared-arm64" ] && mv -f "$SVR_BIN/cloudflared-arm64" "$SVR_BIN/cloudflared"
+    [ -x "$SVR_BIN/ffmpeg-arm64" ] && mv -f "$SVR_BIN/ffmpeg-arm64" "$SVR_BIN/ffmpeg"
 else
     [ -x "$SVR_BIN/node-darwin-x64" ] && mv -f "$SVR_BIN/node-darwin-x64" "$SVR_BIN/node"
     [ -x "$SVR_BIN/cloudflared-amd64" ] && mv -f "$SVR_BIN/cloudflared-amd64" "$SVR_BIN/cloudflared"
+    [ -x "$SVR_BIN/ffmpeg-x64" ] && mv -f "$SVR_BIN/ffmpeg-x64" "$SVR_BIN/ffmpeg"
 fi
 
-# Clean up opposite-architecture binaries to save ~150 MB on user's Mac
-rm -f "$SVR_BIN/node-darwin-arm64" "$SVR_BIN/node-darwin-x64" "$SVR_BIN/cloudflared-arm64" "$SVR_BIN/cloudflared-amd64" 2>/dev/null || true
+# Clean up opposite-architecture binaries to save ~220 MB on user's Mac
+rm -f "$SVR_BIN/node-darwin-arm64" "$SVR_BIN/node-darwin-x64" "$SVR_BIN/cloudflared-arm64" "$SVR_BIN/cloudflared-amd64" "$SVR_BIN/ffmpeg-arm64" "$SVR_BIN/ffmpeg-x64" 2>/dev/null || true
 
-chmod +x "$SVR_BIN/node" "$SVR_BIN/cloudflared" 2>/dev/null || true
+chmod +x "$SVR_BIN/node" "$SVR_BIN/cloudflared" "$SVR_BIN/ffmpeg" 2>/dev/null || true
 chmod -R a+rX "$SVR_DIR" 2>/dev/null || true
 
 for BUNDLE in \
@@ -276,6 +299,7 @@ ditto "$STAGE_DIR/Applications/SUN LO.app" "$PRE_ZIP_DIR/prebuilt/SUN LO.app"
 rsync -a \
     --exclude 'bin/node-*' \
     --exclude 'bin/cloudflared-*' \
+    --exclude 'bin/ffmpeg-*' \
     --exclude '*.exe' \
     --exclude '.env' \
     --exclude 'public_tunnel_url.txt' \
