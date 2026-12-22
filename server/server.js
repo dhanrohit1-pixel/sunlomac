@@ -5,10 +5,9 @@
  * Architecture:
  * 1. Multi-Session Isolated Audio Routing (Zero Stream Collision)
  * 2. Instant Session Expiry on Plugin Removal
- * 3. Dual-Provider Self-Verifying Global Tunnel Engine:
- *    - Route A: Cloudflare Edge (HTTP/2 + auto QUIC fallback)
- *    - Route B: OpenSSH Reverse Tunnel (localhost.run -> *.lhr.life)
- *    - Preflight End-to-End Verification (HTTPS /health + WSS /ws handshake)
+ * 3. Self-Verifying Global Cloudflare Edge Tunnel Engine:
+ *    - Cloudflare Edge (HTTP/2 + auto QUIC fallback)
+ *    - Preflight End-to-End Verification (DNS/DoH + HTTPS /health + WSS /ws handshake)
  *      performed BEFORE any public link is advertised, eliminating dead links
  *      and OS DNS negative caching.
  */
@@ -35,7 +34,7 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '2.8.0';
+const SERVER_VERSION = '2.9.0';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
@@ -47,14 +46,12 @@ let tcpRetryCount = 0;
 let httpRetryCount = 0;
 
 // ---------------------------------------------------------------------------
-// Global Dual-Provider Self-Verifying Tunnel State
+// Global Self-Verifying Cloudflare Tunnel State (Cloudflare Edge Only)
 // ---------------------------------------------------------------------------
 let isShuttingDown = false;
-let preferredProvider = 'lhr'; // 'cloudflare' | 'lhr' (default: ALT LINK / localhost.run)
+let preferredProvider = 'cloudflare';
 let configuredPublicUrl = '';
 let configuredBackupUrl = '';
-const cfGraceUntil = Date.now() + 90000;
-let cfGraceTimer = null;
 
 const tunnelRoutes = {
   cloudflare: {
@@ -64,16 +61,6 @@ const tunnelRoutes = {
     status: 'initializing',
     lastError: '',
     protocol: 'http2',
-    proc: null,
-    failCount: 0,
-    restartTimer: null,
-    gen: 0
-  },
-  lhr: {
-    name: 'SSH Edge (lhr.life)',
-    url: null,
-    verified: false,
-    status: 'initializing',
     proc: null,
     failCount: 0,
     restartTimer: null,
@@ -2405,17 +2392,14 @@ async function verifyAndActivateRoute(routeKey, candidateUrl, gen, initialDelayM
     if (routeKey === 'cloudflare') {
       route.protocol = (route.protocol === 'http2') ? 'auto' : 'http2';
       killAndRestartRoute('cloudflare', 1200);
-    } else {
-      killAndRestartRoute('lhr', 2500);
     }
   }
 }
 
 function getTunnelStatusSummary() {
   if (configuredPublicUrl) return 'verified';
-  if (tunnelRoutes.cloudflare.status === 'verifying' || tunnelRoutes.lhr.status === 'verifying' ||
-      tunnelRoutes.cloudflare.status === 'starting' || tunnelRoutes.lhr.status === 'starting' ||
-      tunnelRoutes.cloudflare.status === 'initializing' || tunnelRoutes.lhr.status === 'initializing') {
+  const s = tunnelRoutes.cloudflare.status;
+  if (s === 'verifying' || s === 'starting' || s === 'initializing') {
     return 'connecting';
   }
   return 'error';
@@ -2423,51 +2407,11 @@ function getTunnelStatusSummary() {
 
 function recomputeActiveTunnels() {
   const cfOk = tunnelRoutes.cloudflare.verified && tunnelRoutes.cloudflare.url;
-  const lhrOk = tunnelRoutes.lhr.verified && tunnelRoutes.lhr.url;
 
-  let nextPrimary = '';
-  let nextPrimaryProv = null;
-  let nextBackup = '';
-  let nextBackupProv = null;
-
-  if (preferredProvider === 'lhr') {
-    if (lhrOk) {
-      nextPrimary = tunnelRoutes.lhr.url;
-      nextPrimaryProv = 'localhost.run';
-      if (cfOk) {
-        nextBackup = tunnelRoutes.cloudflare.url;
-        nextBackupProv = 'cloudflare';
-      }
-    } else if (cfOk) {
-      nextPrimary = tunnelRoutes.cloudflare.url;
-      nextPrimaryProv = 'cloudflare';
-    }
-  } else {
-    if (cfOk) {
-      if (cfGraceTimer) { clearTimeout(cfGraceTimer); cfGraceTimer = null; }
-      nextPrimary = tunnelRoutes.cloudflare.url;
-      nextPrimaryProv = 'cloudflare';
-      if (lhrOk) {
-        nextBackup = tunnelRoutes.lhr.url;
-        nextBackupProv = 'localhost.run';
-      }
-    } else if (lhrOk) {
-      const cfPending = tunnelRoutes.cloudflare.status === 'initializing' ||
-        tunnelRoutes.cloudflare.status === 'starting' ||
-        tunnelRoutes.cloudflare.status === 'verifying';
-      if (cfPending && Date.now() < cfGraceUntil) {
-        if (!cfGraceTimer) {
-          cfGraceTimer = setTimeout(() => {
-            cfGraceTimer = null;
-            recomputeActiveTunnels();
-          }, Math.max(400, cfGraceUntil - Date.now() + 100));
-        }
-      } else {
-        nextPrimary = tunnelRoutes.lhr.url;
-        nextPrimaryProv = 'localhost.run';
-      }
-    }
-  }
+  const nextPrimary = cfOk ? tunnelRoutes.cloudflare.url : '';
+  const nextPrimaryProv = cfOk ? 'cloudflare' : null;
+  const nextBackup = '';
+  const nextBackupProv = null;
 
   const changed = (nextPrimary !== configuredPublicUrl) || (nextBackup !== configuredBackupUrl);
   configuredPublicUrl = nextPrimary;
@@ -2484,10 +2428,6 @@ function recomputeActiveTunnels() {
       console.log(`\n====================================================`);
       console.log(`[SUN LO Global Link] PRIMARY VERIFIED (${nextPrimaryProv}):`);
       console.log(`  >>>  ${configuredPublicUrl}  <<<`);
-      if (configuredBackupUrl) {
-        console.log(`[SUN LO Global Link] BACKUP VERIFIED (${nextBackupProv}):`);
-        console.log(`  >>>  ${configuredBackupUrl}  <<<`);
-      }
       console.log(`====================================================\n`);
     }
   }
@@ -2531,7 +2471,6 @@ function killAndRestartRoute(routeKey, delayMs = 2000) {
   route.restartTimer = setTimeout(() => {
     route.restartTimer = null;
     if (routeKey === 'cloudflare') startCloudflareTunnel();
-    else startLhrTunnel();
   }, delayMs);
 }
 
@@ -2644,132 +2583,20 @@ function startCloudflareTunnel() {
   }
 }
 
-function findSshBinary() {
-  if (process.platform === 'win32') {
-    const sysSsh = 'C:\\Windows\\System32\\OpenSSH\\ssh.exe';
-    if (fs.existsSync(sysSsh)) return sysSsh;
-    return 'ssh.exe';
-  }
-  if (fs.existsSync('/usr/bin/ssh')) return '/usr/bin/ssh';
-  return 'ssh';
-}
-
-function ensureSunLoSshKey() {
-  try {
-    const keyDir = path.join(os.homedir(), '.sunlo');
-    if (!fs.existsSync(keyDir)) fs.mkdirSync(keyDir, { recursive: true });
-    const keyPath = path.join(keyDir, 'id_ed25519');
-    if (!fs.existsSync(keyPath)) {
-      const keygen = process.platform === 'win32'
-        ? 'C:\\Windows\\System32\\OpenSSH\\ssh-keygen.exe'
-        : 'ssh-keygen';
-      execFileSync(keygen, ['-t', 'ed25519', '-N', '', '-f', keyPath, '-q'], {
-        windowsHide: true,
-        stdio: 'ignore',
-        timeout: 4000
-      });
-    }
-    if (fs.existsSync(keyPath)) return keyPath;
-  } catch (_) {}
-  return null;
-}
-
-function startLhrTunnel() {
-  if (isShuttingDown) return;
-  const route = tunnelRoutes.lhr;
-  const sshExe = findSshBinary();
-  const keyPath = ensureSunLoSshKey();
-  const nullHosts = process.platform === 'win32' ? 'NUL' : '/dev/null';
-
-  const gen = ++route.gen;
-  route.status = 'starting';
-  route.url = null;
-  route.verified = false;
-
-  const args = ['-T'];
-  if (keyPath) {
-    args.push('-i', keyPath);
-  }
-  args.push(
-    '-o', 'StrictHostKeyChecking=no',
-    '-o', `UserKnownHostsFile=${nullHosts}`,
-    '-o', 'BatchMode=yes',
-    '-o', 'ExitOnForwardFailure=yes',
-    '-o', 'ServerAliveInterval=8',
-    '-o', 'ServerAliveCountMax=2',
-    '-o', 'ConnectTimeout=8',
-    '-R', `80:127.0.0.1:${HTTP_PORT}`,
-    'nokey@localhost.run'
-  );
-
-  console.log('[SSH Edge Tunnel] Spawning fallback global route via localhost.run...');
-
-  try {
-    const ssh = spawn(sshExe, args, {
-      stdio: ['ignore', 'pipe', 'pipe'],
-      windowsHide: true
-    });
-    route.proc = ssh;
-
-    const handleOutput = (data) => {
-      if (route.gen !== gen || isShuttingDown) return;
-      const msg = data.toString();
-      const match = msg.match(/(https:\/\/[a-zA-Z0-9-]+\.(?:app\.)?lhr\.(?:life|rocks))/);
-      if (match && match[1]) {
-        const foundUrl = match[1];
-        if (route.url !== foundUrl) {
-          console.log(`[SSH Edge Tunnel] Candidate generated: ${foundUrl} — verifying HTTPS & WSS...`);
-          verifyAndActivateRoute('lhr', foundUrl, gen, 400);
-        }
-      }
-    };
-
-    ssh.stdout.on('data', handleOutput);
-    ssh.stderr.on('data', handleOutput);
-
-    ssh.on('error', (err) => {
-      console.warn('[SSH Edge Tunnel Warning]', err.message);
-      if (route.gen === gen) {
-        route.status = 'error';
-        route.proc = null;
-        recomputeActiveTunnels();
-      }
-    });
-
-    ssh.on('close', (code) => {
-      if (route.proc === ssh) route.proc = null;
-      if (route.gen !== gen || isShuttingDown) return;
-      console.log(`[SSH Edge Tunnel] Exited (${code}). Reconnecting in 8s...`);
-      route.verified = false;
-      route.url = null;
-      route.status = 'starting';
-      recomputeActiveTunnels();
-      route.restartTimer = setTimeout(startLhrTunnel, 8000);
-    });
-  } catch (err) {
-    console.warn('[SSH Edge Tunnel Error]', err.message);
-    route.status = 'error';
-    recomputeActiveTunnels();
-    route.restartTimer = setTimeout(startLhrTunnel, 8000);
-  }
-}
-
 // Continuous tunnel liveness watchdog (fast 8s check catches dead/502 tunnels before advertising!)
 setInterval(async () => {
   if (isShuttingDown) return;
-  for (const key of ['cloudflare', 'lhr']) {
-    const route = tunnelRoutes[key];
-    if (route.verified && route.url) {
-      const check = await httpGetJson(`${route.url}/health`, 4000, route.resolvedIp || null);
-      if (check.ok && check.json && check.json.app === 'SUN LO') {
-        route.failCount = 0;
-      } else {
-        route.failCount++;
-        console.warn(`[Tunnel Watchdog] ${route.name} probe failed (${route.failCount}/2)`);
-        if (route.failCount >= 2) {
-          console.warn(`[Tunnel Watchdog] ${route.name} dead — restarting!`);
-          killAndRestartRoute(key, 600);
-        }
+  const route = tunnelRoutes.cloudflare;
+  if (route && route.verified && route.url) {
+    const check = await httpGetJson(`${route.url}/health`, 4000, route.resolvedIp || null);
+    if (check.ok && check.json && check.json.app === 'SUN LO') {
+      route.failCount = 0;
+    } else {
+      route.failCount++;
+      console.warn(`[Tunnel Watchdog] ${route.name} probe failed (${route.failCount}/2)`);
+      if (route.failCount >= 2) {
+        console.warn(`[Tunnel Watchdog] ${route.name} dead — restarting!`);
+        killAndRestartRoute('cloudflare', 600);
       }
     }
   }
@@ -2804,30 +2631,28 @@ app.get('/api/public-url', (req, res) => {
     tunnelStatus: getTunnelStatusSummary(),
     cfStatus: tunnelRoutes.cloudflare.status,
     cfError: tunnelRoutes.cloudflare.lastError || '',
-    activeProvider: cleanPrimary
-      ? (cleanPrimary.includes('lhr.') ? 'localhost.run' : 'cloudflare')
-      : null,
+    activeProvider: cleanPrimary ? 'cloudflare' : null,
     localLanUrl: `http://${localIp}:${HTTP_PORT}/receiver.html${sessionParam}`,
     sessionUrl: cleanPrimary ? `${cleanPrimary}/receiver.html${sessionParam}` : null,
-    backupSessionUrl: cleanBackup ? `${cleanBackup}/receiver.html${sessionParam}` : null
+    backupSessionUrl: null
   });
 });
 
 app.post('/api/tunnel/switch', express.json(), (req, res) => {
-  preferredProvider = (preferredProvider === 'cloudflare') ? 'lhr' : 'cloudflare';
+  // Cloudflare Edge is the sole tunnel provider; keep endpoint alive for compatibility.
+  preferredProvider = 'cloudflare';
   recomputeActiveTunnels();
   res.json({
     success: true,
     preferredProvider,
     publicUrl: configuredPublicUrl || null,
-    backupUrl: configuredBackupUrl || null,
+    backupUrl: null,
     tunnelStatus: getTunnelStatusSummary()
   });
 });
 
 app.post('/api/tunnel/retry', (req, res) => {
   killAndRestartRoute('cloudflare', 300);
-  killAndRestartRoute('lhr', 600);
   res.json({ success: true, tunnelStatus: 'connecting' });
 });
 
@@ -2913,7 +2738,6 @@ httpServer.listen(HTTP_PORT, '0.0.0.0', () => {
   console.log('====================================================\n');
 
   startCloudflareTunnel();
-  startLhrTunnel();
 });
 
 process.on('SIGINT', shutdown);
@@ -2926,8 +2750,8 @@ function shutdown() {
   for (const session of sessions.values()) {
     expireSession(session.id);
   }
-  for (const key of ['cloudflare', 'lhr']) {
-    const route = tunnelRoutes[key];
+  const route = tunnelRoutes.cloudflare;
+  if (route) {
     if (route.restartTimer) {
       clearTimeout(route.restartTimer);
       route.restartTimer = null;

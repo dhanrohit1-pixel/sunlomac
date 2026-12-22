@@ -1271,35 +1271,24 @@
     const sessionUrl = data.sessionUrl || (pubBase ? `${pubBase}/receiver.html${sessParam}` : '');
 
     hasVerifiedTunnel = Boolean(data.hasTunnel && sessionUrl && !isLocalOrPrivateUrl(sessionUrl));
-    hasBackupRoute = Boolean(data.backupUrl || data.backupSessionUrl);
+    hasBackupRoute = false;
     lastActiveProvider = data.activeProvider || null;
 
+    // Cloudflare Edge is the sole global route — hide the alternate link switcher button
     if (btnSwitchRoute) {
-      btnSwitchRoute.style.display = hasBackupRoute ? 'inline-block' : 'none';
-      if (data.activeProvider === 'localhost.run') {
-        btnSwitchRoute.textContent = 'CF EDGE';
-        btnSwitchRoute.title = 'Switch back to Cloudflare Edge route';
-      } else {
-        btnSwitchRoute.textContent = 'ALT LINK';
-        btnSwitchRoute.title = 'Switch to SSH Backup Edge (lhr.life) if Cloudflare is blocked';
-      }
+      btnSwitchRoute.style.display = 'none';
     }
 
     if (tunnelStatusPill) {
       tunnelStatusPill.classList.remove('verified', 'error', 'connecting');
       if (hasVerifiedTunnel) {
-        if (data.activeProvider === 'localhost.run') {
-          tunnelStatusPill.textContent = 'VERIFIED // ALT LINK';
-          tunnelStatusPill.classList.add('verified');
-        } else {
-          tunnelStatusPill.textContent = 'VERIFIED // CLOUDFLARE';
-          tunnelStatusPill.classList.add('verified');
-        }
+        tunnelStatusPill.textContent = 'VERIFIED // CLOUDFLARE';
+        tunnelStatusPill.classList.add('verified');
       } else if (data.tunnelStatus === 'error') {
         tunnelStatusPill.textContent = 'LOCAL WIFI ONLY';
         tunnelStatusPill.classList.add('error');
       } else {
-        tunnelStatusPill.textContent = 'CONNECTING GLOBAL...';
+        tunnelStatusPill.textContent = 'CONNECTING CLOUDFLARE...';
         tunnelStatusPill.classList.add('connecting');
       }
     }
@@ -1337,7 +1326,7 @@
   let sharePollTimer = null;
   function scheduleSharePoll() {
     if (sharePollTimer) clearTimeout(sharePollTimer);
-    const delayMs = (!hasVerifiedTunnel || lastActiveProvider === 'localhost.run') ? 1200 : 15000;
+    const delayMs = !hasVerifiedTunnel ? 1200 : 15000;
     sharePollTimer = setTimeout(async () => {
       await updateBroadcastShareLink();
       scheduleSharePoll();

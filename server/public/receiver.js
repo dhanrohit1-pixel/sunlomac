@@ -1145,10 +1145,8 @@
         : '';
       const hostName = (window.location && window.location.hostname) || '';
       const isLhrLink = hostName.includes('lhr.') || hostName.includes('localhost.run');
-      const routeTag = isLhrLink
-        ? 'ALT'
-        : (isRemoteHost ? 'CF' : 'LAN');
-      footerStatusEl.textContent = `v2.8.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
+      const routeTag = isRemoteHost ? 'CF' : 'LAN';
+      footerStatusEl.textContent = `v2.9.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 
