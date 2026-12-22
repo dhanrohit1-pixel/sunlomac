@@ -74,6 +74,29 @@ namespace SunLoServerLauncher
         return false;
     }
 
+    inline bool isVersionAtLeast (const juce::String& actual, const juce::String& expected)
+    {
+        auto parseParts = [] (const juce::String& v)
+        {
+            juce::Array<int> parts;
+            juce::StringArray tokens;
+            tokens.addTokens (v.trim(), ".", "");
+            for (const auto& t : tokens)
+                parts.add (t.getIntValue());
+            while (parts.size() < 3)
+                parts.add (0);
+            return parts;
+        };
+        const auto a = parseParts (actual);
+        const auto e = parseParts (expected);
+        for (int i = 0; i < 3; ++i)
+        {
+            if (a[i] > e[i]) return true;
+            if (a[i] < e[i]) return false;
+        }
+        return true;
+    }
+
     inline bool isHealthyServerRunning (bool& outStaleOrBrokenDetected)
     {
         outStaleOrBrokenDetected = false;
@@ -89,7 +112,19 @@ namespace SunLoServerLauncher
             const juce::String body = stream->readEntireStreamAsString();
             const juce::String compact = body.removeCharacters (" \t\r\n");
 
-            const bool versionOk = body.contains (kExpectedServerVersion);
+            bool versionOk = body.contains (kExpectedServerVersion);
+            if (! versionOk)
+            {
+                const int vIdx = compact.indexOf ("\"version\":\"");
+                if (vIdx >= 0)
+                {
+                    const int start = vIdx + 11;
+                    const int end = compact.indexOfChar (start, '"');
+                    if (end > start)
+                        versionOk = isVersionAtLeast (compact.substring (start, end), kExpectedServerVersion);
+                }
+            }
+
             const bool tcpReportedOk = compact.contains ("\"tcpListening\":true");
             if (versionOk && tcpReportedOk)
                 return true;
