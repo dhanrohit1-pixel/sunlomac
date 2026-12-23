@@ -19,7 +19,7 @@ RES_DIR="$ROOT_DIR/dist/pkg-resources"
 OUT_DIR="$ROOT_DIR/dist"
 COMPONENT_PKG="$OUT_DIR/SUN_LO_Component.pkg"
 FINAL_PKG="$OUT_DIR/SUN_LO_macOS_Installer.pkg"
-VERSION="3.1.1"
+VERSION="3.2.0"
 
 echo "=== Building SUN LO Universal macOS Installer (.pkg) v$VERSION ==="
 

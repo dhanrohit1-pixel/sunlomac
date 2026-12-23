@@ -34,7 +34,7 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '3.1.1';
+const SERVER_VERSION = '3.2.0';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
@@ -167,11 +167,12 @@ function createSession(sessionId) {
         startMs: Date.now()
       });
       return {
-        eco: makeTier('64k',  'Adaptive SSH Tunnel (64k MP3)', 6 * 1024),
-        low: makeTier('128k', 'Auto / Ultra-Low Latency MP3', 10 * 1024),
+        eco: makeTier('128k', 'Fast Eco (128k MP3)', 8 * 1024),
+        low: makeTier('192k', 'Auto / Studio Low-Latency (192k MP3)', 12 * 1024),
         hq:  makeTier('320k', 'Studio Fidelity (320k MP3)', 16 * 1024),
-        opus_eco: makeOpusTier('48k', 'Ultra-Low-Latency Opus (48k Stereo)'),
-        opus_hq:  makeOpusTier('96k', 'Studio Low-Latency Opus (96k Stereo)')
+        opus_eco:    makeOpusTier('128k', 'Fast Eco Opus (128k Stereo Music)'),
+        opus_hq:     makeOpusTier('256k', 'Realtime Master Opus (256k Stereo Music)'),
+        opus_master: makeOpusTier('320k', 'Studio Mastering Opus (320k Stereo Music)')
       };
     })()
   };
@@ -607,9 +608,10 @@ function detectFfmpegAvailability() {
         '-ac', String(CHANNELS),
         '-i', 'pipe:0',
         '-c:a', 'libopus',
-        '-b:a', '96k',
+        '-b:a', '256k',
         '-vbr', 'on',
-        '-application', 'lowdelay',
+        '-application', 'audio',
+        '-compression_level', '10',
         '-frame_duration', '20',
         '-page_duration', '20000',
         '-f', 'ogg',
@@ -624,7 +626,7 @@ function detectFfmpegAvailability() {
         throw new Error('invalid Ogg Opus probe output');
       }
       opusAvailable = true;
-      console.log(`[Codec Engine] FFmpeg libopus low-latency verified (${oggOut.length}B) — ws_opus ENABLED (48k/96k stereo, 20ms frames).`);
+      console.log(`[Codec Engine] FFmpeg libopus Studio Music verified (${oggOut.length}B) — ws_opus ENABLED (128k/256k/320k stereo, 20ms frames).`);
     } catch (err) {
       opusAvailable = false;
       console.log(`[Codec Engine] FFmpeg libopus unavailable (${err && err.message ? err.message.slice(0, 120) : 'probe failed'}) — falling back to ws_adpcm.`);
@@ -673,8 +675,8 @@ function flushOpusBatch(tier) {
       tier.wsListeners.delete(ws);
       continue;
     }
-    // Tight anti-bufferbloat cap: 16KB (~1.3s @ 96kbps) — never spiral into multi-second lag!
-    if (ws.bufferedAmount > 16 * 1024) continue;
+    // Anti-bufferbloat cap: 80KB (~2.0s max @ 320kbps, ~2.5s @ 256kbps) — never drop studio packets prematurely!
+    if (ws.bufferedAmount > 80 * 1024) continue;
     try {
       ws.send(frame, { binary: true });
     } catch (_) {
@@ -755,7 +757,7 @@ function transitionOpusTierToAdpcm(session, reason) {
     opusAvailable: false,
     ffmpegAvailable
   });
-  for (const key of ['opus_eco', 'opus_hq']) {
+  for (const key of ['opus_eco', 'opus_hq', 'opus_master']) {
     const tier = session.streamTiers[key];
     if (!tier) continue;
     if (tier.batchTimer) { clearTimeout(tier.batchTimer); tier.batchTimer = null; }
@@ -793,7 +795,8 @@ function spawnOpusTranscoder(session, tierKey) {
     '-c:a', 'libopus',
     '-b:a', tier.bitrate,
     '-vbr', 'on',
-    '-application', 'lowdelay',
+    '-application', 'audio',
+    '-compression_level', '10',
     '-frame_duration', '20',
     '-page_duration', '20000',
     '-flush_packets', '1',
@@ -1176,21 +1179,21 @@ const tcpServer = net.createServer((socket) => {
 
     for (const ws of session.wsClients) {
       if (ws.isBroadcaster || ws.readyState !== 1 || ws.transport !== 'ws_adpcm') continue;
-      // Tight anti-bufferbloat cap: 48KB (~1.0s max at 384kbps, ~2.0s at 192kbps) — never queue 5s of stale audio!
-      if (ws.bufferedAmount > 48 * 1024) continue;
+      // Anti-bufferbloat cap: 96KB (~2.0s max @ 48kHz stereo ADPCM)
+      if (ws.bufferedAmount > 96 * 1024) continue;
       const hostHdr = String(ws.clientHost || '');
       const isLhr = hostHdr.includes('.lhr.') || hostHdr.includes('localhost.run');
       let packet = null;
       if (isLhr) {
         if (!cachedAdpcmEcoMono) cachedAdpcmEcoMono = encodeAdpcmPacket(session, raw, 'eco_mono');
         packet = cachedAdpcmEcoMono;
-      } else if (ws.requestedTier === '320k') {
-        if (!cachedAdpcmHq) cachedAdpcmHq = encodeAdpcmPacket(session, raw, 'hq_stereo');
-        packet = cachedAdpcmHq;
-      } else {
-        // Default remote ADPCM fallback uses 24kHz stereo (~196kbps — 2x lighter than 48k ADPCM!)
+      } else if (ws.requestedTier === '128k') {
         if (!cachedAdpcmEcoStereo) cachedAdpcmEcoStereo = encodeAdpcmPacket(session, raw, 'eco_stereo');
         packet = cachedAdpcmEcoStereo;
+      } else {
+        // Default REALTIME & 320K ADPCM fallback preserves full 48kHz stereo bandwidth (no 24kHz lo-fi cutoff!)
+        if (!cachedAdpcmHq) cachedAdpcmHq = encodeAdpcmPacket(session, raw, 'hq_stereo');
+        packet = cachedAdpcmHq;
       }
       if (packet) {
         try {
@@ -1291,7 +1294,7 @@ const tcpServer = net.createServer((socket) => {
       }
     }
     if (opusAvailable) {
-      for (const key of ['opus_eco', 'opus_hq']) {
+      for (const key of ['opus_eco', 'opus_hq', 'opus_master']) {
         const tier = session.streamTiers[key];
         if (tier && tier.wsListeners && tier.wsListeners.size > 0) {
           if (!tier.ffmpeg) spawnOpusTranscoder(session, key);
@@ -1799,7 +1802,10 @@ wss.on('connection', (ws, req) => {
         return;
       }
       const isLhr = ws.clientHost.includes('.lhr.') || ws.clientHost.includes('localhost.run');
-      const targetKey = (isLhr || ws.requestedTier === '128k') ? 'opus_eco' : 'opus_hq';
+      const targetKey = (isLhr || ws.requestedTier === '128k')
+        ? 'opus_eco'
+        : (ws.requestedTier === '320k' ? 'opus_master' : 'opus_hq');
+      ws.opusBitrate = targetKey === 'opus_master' ? 320 : (targetKey === 'opus_hq' ? 256 : 128);
       const tier = session.streamTiers[targetKey];
       if (tier) {
         tier.wsListeners.add(ws);
@@ -1855,6 +1861,7 @@ wss.on('connection', (ws, req) => {
     cfStatus: tunnelRoutes.cloudflare.status,
     cfError: tunnelRoutes.cloudflare.lastError || '',
     effectiveTransport: ws.transport,
+    opusBitrate: ws.opusBitrate || 256,
     tier: session.streamTier,
     tierLabel: session.streamTier === 'realtime'
       ? '48.0 kHz | 24-BIT LOSSLESS'
@@ -1943,6 +1950,7 @@ wss.on('connection', (ws, req) => {
               type: 'tier_update',
               sessionId: session.id,
               tier: session.streamTier,
+              opusBitrate: session.streamTier === '320k' ? 320 : (session.streamTier === '128k' ? 128 : 256),
               tierLabel: session.streamTier === 'realtime'
                 ? '48.0 kHz | 24-BIT LOSSLESS'
                 : (session.streamTier === '320k' ? '48.0 kHz | 320 KBPS STUDIO HQ' : '48.0 kHz | 128 KBPS FAST ECO'),

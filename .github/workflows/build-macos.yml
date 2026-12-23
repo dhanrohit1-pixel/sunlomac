@@ -53,7 +53,7 @@ jobs:
           test -x "$SVR_BIN/ffmpeg-x64"
           file "$SVR_BIN/ffmpeg-arm64" "$SVR_BIN/ffmpeg-x64"
           echo "Testing bundled ffmpeg-x64 real libopus & libmp3lame encode..."
-          OPUS_BYTES="$(head -c 19200 /dev/zero | "$SVR_BIN/ffmpeg-x64" -loglevel error -f s16le -ar 48000 -ac 2 -i pipe:0 -c:a libopus -b:a 96k -application lowdelay -frame_duration 20 -f ogg pipe:1 | wc -c | tr -d ' ')"
+          OPUS_BYTES="$(head -c 19200 /dev/zero | "$SVR_BIN/ffmpeg-x64" -loglevel error -f s16le -ar 48000 -ac 2 -i pipe:0 -c:a libopus -b:a 256k -application audio -compression_level 10 -frame_duration 20 -f ogg pipe:1 | wc -c | tr -d ' ')"
           MP3_BYTES="$(head -c 19200 /dev/zero | "$SVR_BIN/ffmpeg-x64" -loglevel error -f s16le -ar 48000 -ac 2 -i pipe:0 -c:a libmp3lame -b:a 128k -f mp3 pipe:1 | wc -c | tr -d ' ')"
           echo "  libopus probe bytes: $OPUS_BYTES | libmp3lame probe bytes: $MP3_BYTES"
           test "$OPUS_BYTES" -gt 32

@@ -66,6 +66,7 @@
   let activeTransport = 'ws_pcm'; // 'ws_pcm' | 'ws_opus' | 'ws_adpcm' | 'ws_mp3' | 'http_mp3'
   let serverHasFfmpeg = null; // null = unknown, true/false once reported by server
   let serverHasOpus = null;
+  let activeOpusBitrate = 256;
   let opusDecoder = null;
   let opusDecoderFailed = false;
   let opusPacketTsUs = 0;
@@ -1132,7 +1133,7 @@
 
     if (footerStatusEl) {
       const codecLabel = activeTransport === 'ws_opus'
-        ? 'OPUS 48K'
+        ? `OPUS ${activeOpusBitrate}K`
         : (activeTransport === 'ws_adpcm'
           ? `ADPCM ${Math.round(currentInputSampleRate / 1000)}K`
           : (activeTransport === 'ws_pcm' ? 'PCM 48K' : (activeTransport === 'ws_mp3' ? 'MP3 WS' : 'MP3 HTTP')));
@@ -1146,7 +1147,7 @@
       const hostName = (window.location && window.location.hostname) || '';
       const isLhrLink = hostName.includes('lhr.') || hostName.includes('localhost.run');
       const routeTag = isRemoteHost ? 'CF' : 'LAN';
-      footerStatusEl.textContent = `v3.1.1 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
+      footerStatusEl.textContent = `v3.2.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 
@@ -1477,6 +1478,9 @@
               if (typeof data.opusAvailable === 'boolean') {
                 serverHasOpus = data.opusAvailable;
               }
+              if (typeof data.opusBitrate === 'number' && data.opusBitrate >= 32) {
+                activeOpusBitrate = data.opusBitrate;
+              }
               if (typeof data.cfStatus === 'string') serverCfStatus = data.cfStatus;
               if (typeof data.cfError === 'string') serverCfError = data.cfError;
               if (typeof data.effectiveTransport === 'string' && data.effectiveTransport) {
@@ -1512,6 +1516,9 @@
               if (typeof data.opusAvailable === 'boolean') {
                 serverHasOpus = data.opusAvailable;
               }
+              if (typeof data.opusBitrate === 'number' && data.opusBitrate >= 32) {
+                activeOpusBitrate = data.opusBitrate;
+              }
               if (typeof data.cfStatus === 'string') serverCfStatus = data.cfStatus;
               if (typeof data.cfError === 'string') serverCfError = data.cfError;
               if (typeof data.transport === 'string' && data.transport) {
@@ -1523,6 +1530,9 @@
               }
               updateReceiverConnectionUi();
             } else if (data.type === 'tier_update' || data.type === 'tier_changed') {
+              if (typeof data.opusBitrate === 'number' && data.opusBitrate >= 32) {
+                activeOpusBitrate = data.opusBitrate;
+              }
               if (data.tier) {
                 applyTierFromRemote(data.tier, data.tierLabel);
               }
