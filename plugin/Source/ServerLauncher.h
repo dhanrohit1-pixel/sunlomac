@@ -295,8 +295,8 @@ namespace SunLoServerLauncher
         proc.start (launchArgs);
 #endif
 
-        // Wait up to 1500ms for HTTP 3000 & TCP 9000 to finish binding
-        for (int i = 0; i < 15; ++i)
+        // Wait up to 4000ms for HTTP 3000 & TCP 9000 (including cold FFmpeg codec probes) to finish binding
+        for (int i = 0; i < 40; ++i)
         {
             bool dummyStale = false;
             if (isHealthyServerRunning (dummyStale))

@@ -7,7 +7,7 @@
 static juce::String buildConsoleUrl (const MasterStreamerAudioProcessor& p)
 {
     juce::String url = "http://127.0.0.1:3000?client=plugin&session=" + p.getSessionId();
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || JUCE_MAC
     if (p.isStandaloneApp())
         url += "&mode=standalone";
 #else
@@ -81,6 +81,11 @@ static void populateWindowsOutputsIntoObject (juce::DynamicObject* target,
 
     const auto status = processor.getWindowsCaptureStatus();
     target->setProperty ("standaloneMode", true);
+#if JUCE_MAC
+    target->setProperty ("platform", "mac");
+#else
+    target->setProperty ("platform", "win");
+#endif
     target->setProperty ("audioOutputs", juce::var (listVar));
     target->setProperty ("selectedOutputId", processor.getSelectedWindowsOutputId());
     target->setProperty ("outputDeviceName", status.activeDeviceName);
@@ -153,10 +158,17 @@ static const char* getStandaloneInjectScript()
     bar.id = 'winAudioBar';
     bar.className = 'win-audio-bar';
     bar.innerHTML =
+#if JUCE_MAC
+      '<span class="win-audio-label">MAC AUDIO</span>' +
+      '<select id="winOutputSelect" class="win-output-select" title="Select macOS system audio, app, or CoreAudio input to stream"></select>' +
+      '<button type="button" id="btnRefreshWinOutputs" class="win-refresh-btn" title="Refresh macOS Audio Sources">&#x21bb;</button>' +
+      '<span id="winCaptureBadge" class="win-capture-badge">COREAUDIO</span>';
+#else
       '<span class="win-audio-label">WIN OUT</span>' +
       '<select id="winOutputSelect" class="win-output-select"></select>' +
       '<button type="button" id="btnRefreshWinOutputs" class="win-refresh-btn" title="Refresh Windows Audio Devices">&#x21bb;</button>' +
       '<span id="winCaptureBadge" class="win-capture-badge">WASAPI</span>';
+#endif
     center.appendChild(bar);
 
     var sel = document.getElementById('winOutputSelect');
@@ -291,7 +303,7 @@ void MasterStreamerAudioProcessorEditor::pushInitStateToWebView()
     stateObj->setProperty("muteR", audioProcessor.isMuteRight());
     stateObj->setProperty("sessionId", audioProcessor.getSessionId());
     stateObj->setProperty("shareUrl", audioProcessor.getShareableStreamUrl());
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || JUCE_MAC
     stateObj->setProperty("standaloneMode", audioProcessor.isStandaloneApp());
     if (audioProcessor.isStandaloneApp())
         populateWindowsOutputsIntoObject(stateObj.get(), audioProcessor);
@@ -398,6 +410,8 @@ MasterStreamerAudioProcessorEditor::MasterStreamerAudioProcessorEditor (MasterSt
     juce::WebBrowserComponent::Options options;
 #if JUCE_WINDOWS
     options = options.withBackend (juce::WebBrowserComponent::Options::Backend::webview2);
+#endif
+#if JUCE_WINDOWS || JUCE_MAC
     if (audioProcessor.isStandaloneApp())
         options = options.withUserScript (getStandaloneInjectScript());
 #endif
@@ -523,7 +537,7 @@ MasterStreamerAudioProcessorEditor::MasterStreamerAudioProcessorEditor (MasterSt
                 if (loadedUrl.startsWithIgnoreCase ("http://127.0.0.1")
                     || loadedUrl.startsWithIgnoreCase ("http://localhost"))
                 {
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || JUCE_MAC
                     if (safeEditor->audioProcessor.isStandaloneApp())
                         injectStandaloneOutputBarIfNeeded (safeEditor->webBrowser.get());
 #endif
@@ -674,11 +688,16 @@ void MasterStreamerAudioProcessorEditor::timerCallback()
         telem->setProperty ("key", key);
         telem->setProperty ("sessionId", audioProcessor.getSessionId());
         telem->setProperty ("shareUrl", audioProcessor.getShareableStreamUrl());
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || JUCE_MAC
         if (audioProcessor.isStandaloneApp())
         {
             const auto st = audioProcessor.getWindowsCaptureStatus();
             telem->setProperty ("standaloneMode", true);
+#if JUCE_MAC
+            telem->setProperty ("platform", "mac");
+#else
+            telem->setProperty ("platform", "win");
+#endif
             telem->setProperty ("outputDeviceName", st.activeDeviceName);
             telem->setProperty ("outputSampleRate", st.activeSampleRate);
             telem->setProperty ("outputChannels", st.activeChannels);

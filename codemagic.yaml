@@ -35,3 +35,36 @@ workflows:
     artifacts:
       - dist/SUN_LO_macOS_Installer.pkg
       - dist/SUN_LO_macOS_Prebuilt.zip
+
+  build-macos-standalone:
+    name: Build SUN LO Standalone macOS App (.pkg, arm64)
+    instance_type: mac_mini_m2
+    max_build_duration: 25
+    environment:
+      xcode: latest
+      vars:
+        MACOS_ARCHS: "arm64"
+    scripts:
+      - name: Ensure cmake & node are installed
+        script: |
+          which cmake || brew install cmake
+          which node || brew install node
+          cmake --version
+          node --version
+      - name: Build SUN LO.app Standalone (arm64) & lightweight .pkg
+        script: |
+          chmod +x macos/build_macos_standalone_pkg.sh
+          bash macos/build_macos_standalone_pkg.sh
+      - name: Verify Standalone bundle, permission & relay config
+        script: |
+          APP="dist/pkg-stage-standalone/Applications/SUN LO.app"
+          SVR="dist/pkg-stage-standalone/Library/Application Support/SUN LO/server"
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c "Print :NSAudioCaptureUsageDescription" "$APP/Contents/Info.plist"
+          cat "$SVR/relay_config.json"
+          test -x "$SVR/bin/ffmpeg-arm64"
+          OPUS_BYTES="$(head -c 19200 /dev/zero | "$SVR/bin/ffmpeg-arm64" -loglevel error -f s16le -ar 48000 -ac 2 -i pipe:0 -c:a libopus -b:a 256k -application audio -compression_level 10 -frame_duration 20 -f ogg pipe:1 | wc -c | tr -d ' ')"
+          echo "libopus 256k probe bytes: $OPUS_BYTES"
+          test "$OPUS_BYTES" -gt 32
+    artifacts:
+      - dist/SUN_LO_Standalone_macOS_Installer.pkg

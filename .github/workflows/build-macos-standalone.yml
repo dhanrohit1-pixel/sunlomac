@@ -1,0 +1,62 @@
+name: Build macOS Standalone App (.pkg)
+
+on:
+  workflow_dispatch:
+    inputs:
+      arch:
+        description: 'CPU architecture (arm64 is fastest & smallest for M1-M5 Macs)'
+        required: false
+        default: 'arm64'
+        type: choice
+        options:
+          - arm64
+          - 'arm64;x86_64'
+      runner:
+        description: 'GitHub macOS runner'
+        required: false
+        default: 'macos-15'
+        type: choice
+        options:
+          - macos-15
+          - macos-15-intel
+          - macos-26
+          - macos-26-intel
+
+jobs:
+  build-macos-standalone:
+    runs-on: ${{ inputs.runner || 'macos-15' }}
+    timeout-minutes: 25
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Build SUN LO Standalone macOS app & .pkg installer
+        env:
+          MACOS_ARCHS: ${{ inputs.arch || 'arm64' }}
+          DEVELOPER_ID_INSTALLER: ${{ secrets.DEVELOPER_ID_INSTALLER }}
+        run: |
+          chmod +x macos/build_macos_standalone_pkg.sh
+          bash macos/build_macos_standalone_pkg.sh
+
+      - name: Verify app bundle, Info.plist permission, relay config & Opus codec
+        run: |
+          APP="dist/pkg-stage-standalone/Applications/SUN LO.app"
+          SVR="dist/pkg-stage-standalone/Library/Application Support/SUN LO/server"
+          test -d "$APP"
+          /usr/libexec/PlistBuddy -c "Print :NSAudioCaptureUsageDescription" "$APP/Contents/Info.plist"
+          cat "$SVR/relay_config.json"
+          ls -lh "$SVR/bin"
+          FFMPEG_BIN="$(find "$SVR/bin" -name 'ffmpeg-*' -type f | head -n 1)"
+          test -x "$FFMPEG_BIN"
+          OPUS_BYTES="$(head -c 19200 /dev/zero | "$FFMPEG_BIN" -loglevel error -f s16le -ar 48000 -ac 2 -i pipe:0 -c:a libopus -b:a 256k -application audio -compression_level 10 -frame_duration 20 -f ogg pipe:1 | wc -c | tr -d ' ')"
+          echo "libopus 256k probe bytes: $OPUS_BYTES"
+          test "$OPUS_BYTES" -gt 32
+          ls -lh dist/SUN_LO_Standalone_macOS_Installer.pkg
+
+      - name: Upload SUN_LO_Standalone_macOS_Installer.pkg
+        uses: actions/upload-artifact@v4
+        with:
+          name: SUN_LO_Standalone_macOS_Installer
+          path: dist/SUN_LO_Standalone_macOS_Installer.pkg
+          retention-days: 90

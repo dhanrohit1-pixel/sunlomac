@@ -4,7 +4,7 @@
 #include <cmath>
 
 MasterStreamerAudioProcessor::MasterStreamerAudioProcessor()
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || JUCE_MAC
     : AudioProcessor (juce::JUCEApplicationBase::isStandaloneApp()
                           ? BusesProperties().withOutput ("Output", juce::AudioChannelSet::stereo(), true)
                           : BusesProperties()
@@ -32,18 +32,21 @@ MasterStreamerAudioProcessor::MasterStreamerAudioProcessor()
     if (isStandaloneApp())
     {
         ensureStreamingStarted();
-#if JUCE_WINDOWS
-        setDawTrackName("WINDOWS AUDIO // " + wasapiLoopback.getStatus().activeDeviceName);
+#if JUCE_WINDOWS || JUCE_MAC
+#if JUCE_MAC
+        const juce::String srcTag ("MACOS AUDIO // ");
+#else
+        const juce::String srcTag ("WINDOWS AUDIO // ");
+#endif
+        setDawTrackName(srcTag + wasapiLoopback.getStatus().activeDeviceName);
         standaloneCaptureStarted = true;
         wasapiLoopback.startCapture(selectedWindowsOutputId,
             [this](const float* l, const float* r, int n, double sr)
             {
                 processStandaloneLoopbackBlock(l, r, n, sr);
             });
-        // UI/Message thread timer for periodic server/WASAPI status telemetry (2000 ms)
+        // UI/Message thread timer for periodic server/loopback status telemetry (2000 ms)
         startTimer(2000);
-#else
-        setDawTrackName("MACOS COREAUDIO // LIVE");
 #endif
     }
 }
@@ -171,7 +174,7 @@ void MasterStreamerAudioProcessor::prepareToPlay(double sampleRate, int samplesP
 {
     ensurePreallocatedBuffers(samplesPerBlock);
 
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || JUCE_MAC
     if (isStandaloneApp())
     {
         ensureStreamingStarted();
@@ -220,7 +223,7 @@ void MasterStreamerAudioProcessor::releaseResources()
 
 bool MasterStreamerAudioProcessor::isBusesLayoutSupported(const BusesLayout& layouts) const
 {
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || JUCE_MAC
     if (isStandaloneApp() || juce::JUCEApplicationBase::isStandaloneApp())
     {
         return layouts.getMainOutputChannelSet() == juce::AudioChannelSet::stereo()
@@ -370,18 +373,26 @@ void MasterStreamerAudioProcessor::selectWindowsOutput(const juce::String& devic
         wasapiLoopback.selectDevice(cleanId);
         const auto st = wasapiLoopback.getStatus();
         if (st.activeDeviceName.isNotEmpty())
+#if JUCE_MAC
+            setDawTrackName("MACOS AUDIO // " + st.activeDeviceName);
+#else
             setDawTrackName("WINDOWS AUDIO // " + st.activeDeviceName);
+#endif
     }
 }
 
 void MasterStreamerAudioProcessor::timerCallback()
 {
-#if JUCE_WINDOWS
+#if JUCE_WINDOWS || JUCE_MAC
     if (isStandaloneApp())
     {
         const auto st = wasapiLoopback.getStatus();
         if (st.activeDeviceName.isNotEmpty())
+#if JUCE_MAC
+            setDawTrackName("MACOS AUDIO // " + st.activeDeviceName);
+#else
             setDawTrackName("WINDOWS AUDIO // " + st.activeDeviceName);
+#endif
     }
 #endif
 }
@@ -579,8 +590,8 @@ void MasterStreamerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer
 {
     juce::ScopedNoDenormals noDenormals;
 
-#if JUCE_WINDOWS
-    // In Standalone .exe mode, audio comes from Windows WASAPI Loopback instead of the JUCE mic input.
+#if JUCE_WINDOWS || JUCE_MAC
+    // In Standalone mode, audio comes from native system loopback (WASAPI on Windows / CoreAudio Tap on macOS).
     // Silence the standalone playback output buffer immediately so there is ZERO speaker feedback loop.
     if (isStandaloneApp())
     {
@@ -605,7 +616,7 @@ void MasterStreamerAudioProcessor::processBlock(juce::AudioBuffer<float>& buffer
     float* right = (numChannels > 1) ? buffer.getWritePointer(1) : left;
     processStereoPipeline(left, right, numChannels > 1, numSamples);
 
-#if !JUCE_WINDOWS
+#if !(JUCE_WINDOWS || JUCE_MAC)
     if (isStandaloneApp())
         buffer.clear();
 #endif

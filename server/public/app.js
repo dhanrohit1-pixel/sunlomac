@@ -49,11 +49,19 @@
 
   function updateWinCaptureStatusBadge(data) {
     if (!winCaptureBadge || !data) return;
+    const isMac = data.platform === 'mac';
+    const labelEl = winAudioBar ? winAudioBar.querySelector('.win-audio-label') : null;
+    if (labelEl) labelEl.textContent = isMac ? 'MAC AUDIO' : 'WIN OUT';
+    if (winOutputSelect) {
+      winOutputSelect.title = isMac
+        ? 'Select macOS system audio, app, or CoreAudio input to capture and stream'
+        : 'Select Windows playback device to capture and stream';
+    }
     const capturing = Boolean(data.outputCapturing);
     const err = String(data.outputError || '');
     const sr = Number(data.outputSampleRate) || 48000;
-    const devName = String(data.outputDeviceName || 'Windows Output');
-    const sig = `${capturing}|${sr}|${err}|${devName}`;
+    const devName = String(data.outputDeviceName || (isMac ? 'macOS Audio' : 'Windows Output'));
+    const sig = `${isMac}|${capturing}|${sr}|${err}|${devName}`;
     if (sig === lastWinStatusSig) return;
     lastWinStatusSig = sig;
 
@@ -66,10 +74,10 @@
       const srLabel = (sr % 1000 === 0) ? `${sr / 1000}k` : `${(sr / 1000).toFixed(1)}k`;
       winCaptureBadge.textContent = `${srLabel} LIVE`;
       winCaptureBadge.classList.add('live');
-      winCaptureBadge.title = `Capturing Windows audio: ${devName}`;
+      winCaptureBadge.title = `Capturing ${isMac ? 'macOS' : 'Windows'} audio: ${devName}`;
     } else {
-      winCaptureBadge.textContent = 'WASAPI';
-      winCaptureBadge.title = 'Initializing Windows WASAPI loopback...';
+      winCaptureBadge.textContent = isMac ? 'COREAUDIO' : 'WASAPI';
+      winCaptureBadge.title = isMac ? 'Initializing macOS CoreAudio tap...' : 'Initializing Windows WASAPI loopback...';
     }
   }
 

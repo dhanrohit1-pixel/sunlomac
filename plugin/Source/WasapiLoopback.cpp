@@ -747,7 +747,7 @@ void WasapiLoopbackCapture::run()
     status.capturing = false;
 }
 
-#else
+#elif !JUCE_MAC
 
 WasapiLoopbackCapture::WasapiLoopbackCapture()
     : juce::Thread ("SUN LO WASAPI Stub")

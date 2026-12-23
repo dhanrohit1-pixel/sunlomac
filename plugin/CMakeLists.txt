@@ -4,6 +4,10 @@ project(MasterStreamer VERSION 1.0.0 LANGUAGES C CXX)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 
+if (APPLE)
+    enable_language(OBJCXX)
+endif()
+
 # Fetch JUCE 8.0.3 automatically
 include(FetchContent)
 FetchContent_Declare(
@@ -40,6 +44,7 @@ juce_add_plugin(MasterStreamer
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     MICROPHONE_PERMISSION_ENABLED TRUE
     MICROPHONE_PERMISSION_TEXT "SUN LO needs microphone access for studio Talkback / Voice Chat."
+    PLIST_TO_MERGE "<plist version=\"1.0\"><dict><key>NSAudioCaptureUsageDescription</key><string>SUN LO Standalone needs System Audio Recording permission to capture and stream your Mac audio or selected app.</string></dict></plist>"
     ${EXTRA_PLUGIN_ARGS}
     AU_MAIN_TYPE kAudioUnitType_Effect
     VST3_CATEGORIES Fx
@@ -56,6 +61,7 @@ target_sources(MasterStreamer PRIVATE
     Source/NetworkThread.cpp
     Source/WasapiLoopback.h
     Source/WasapiLoopback.cpp
+    $<$<PLATFORM_ID:Darwin>:Source/MacAudioLoopback.mm>
     Source/PluginProcessor.h
     Source/PluginProcessor.cpp
     Source/PluginEditor.h
@@ -80,6 +86,8 @@ target_link_libraries(MasterStreamer PRIVATE
     juce::juce_core
     juce::juce_events
     $<$<PLATFORM_ID:Windows>:ole32>
+    $<$<PLATFORM_ID:Darwin>:-framework CoreAudio>
+    $<$<PLATFORM_ID:Darwin>:-framework AppKit>
 )
 
 # Apple Silicon (M-Series / M5, M5 Pro, M4, M3, M2, M1) and Windows Optimizations
