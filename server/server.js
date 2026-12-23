@@ -131,6 +131,7 @@ function createSession(sessionId) {
     expiredAt: null,
     tcpSocket: null,
     wsClients: new Set(),
+    nextSpeakerId: 2,
     relayUplink: null,
     relayReconnectTimer: null,
     relayBackoffMs: 1000,
@@ -738,7 +739,7 @@ function ensureRelayUplink(session) {
       if (Buffer.isBuffer(msg) && msg.length >= 18 && msg.length <= 4096 &&
           msg.subarray(0, 8).equals(WS_MAGIC_VOICE)) {
         for (const c of session.wsClients) {
-          if (c.readyState !== 1 || c.bufferedAmount > 24 * 1024) continue;
+          if (c.readyState !== 1 || c.bufferedAmount > 96 * 1024) continue;
           try { c.send(msg, { binary: true }); } catch (_) {}
         }
       }
@@ -761,7 +762,13 @@ function ensureRelayUplink(session) {
           if (c.readyState === 1) { try { c.send(countMsg); } catch (_) {} }
         }
       } else if (data.type === 'voice_state') {
-        const out = JSON.stringify({ type: 'voice_state', sessionId: session.id, active: Boolean(data.active), sender: 'listener' });
+        const out = JSON.stringify({
+          type: 'voice_state',
+          sessionId: session.id,
+          active: Boolean(data.active),
+          sender: 'listener',
+          speakerId: Number(data.speakerId) || 2
+        });
         for (const c of session.wsClients) {
           if (c.readyState === 1) { try { c.send(out); } catch (_) {} }
         }
@@ -2087,20 +2094,34 @@ wss.on('connection', (ws, req) => {
   ws.on('message', (message, isBinary) => {
     ws.isAlive = true;
     if (isBinary) {
-      // Dedicated low-latency two-way Talkback voice relay ("SUNLOVOI", ~67 kbps mono ADPCM)
+      // Dedicated low-latency two-way Talkback voice relay ("SUNLOVOI", ~67 kbps mono ADPCM per speaker)
       if (Buffer.isBuffer(message) && message.length >= 18 && message.length <= 4096 &&
           message.subarray(0, 8).equals(WS_MAGIC_VOICE)) {
+        if (!ws.speakerId) {
+          if (ws.isBroadcaster) {
+            ws.speakerId = 1;
+          } else {
+            const used = new Set([1]);
+            for (const c of session.wsClients) { if (c.speakerId) used.add(c.speakerId); }
+            let cid = session.nextSpeakerId || 2;
+            for (let i = 0; i < 253 && used.has(cid); i++) cid = cid >= 254 ? 2 : cid + 1;
+            session.nextSpeakerId = cid >= 254 ? 2 : cid + 1;
+            ws.speakerId = cid;
+          }
+        }
+        const stamped = Buffer.from(message);
+        stamped[9] = ws.speakerId & 0xFF;
         for (const client of session.wsClients) {
           if (client === ws || client.readyState !== 1) continue;
-          if (client.bufferedAmount > 24 * 1024) continue;
+          if (client.bufferedAmount > 96 * 1024) continue;
           try {
-            client.send(message, { binary: true });
+            client.send(stamped, { binary: true });
           } catch (_) {
             session.wsClients.delete(client);
           }
         }
-        if (session.relayUplink && session.relayUplink.readyState === 1 && session.relayUplink.bufferedAmount < 24 * 1024) {
-          try { session.relayUplink.send(message, { binary: true }); } catch (_) {}
+        if (session.relayUplink && session.relayUplink.readyState === 1 && session.relayUplink.bufferedAmount < 96 * 1024) {
+          try { session.relayUplink.send(stamped, { binary: true }); } catch (_) {}
         }
       }
       return;
@@ -2175,7 +2196,8 @@ wss.on('connection', (ws, req) => {
             type: 'voice_state',
             sessionId: session.id,
             active: Boolean(data.active),
-            sender: ws.isBroadcaster ? 'host' : 'listener'
+            sender: ws.isBroadcaster ? 'host' : 'listener',
+            speakerId: ws.isBroadcaster ? 1 : (ws.speakerId || Number(data.speakerId) || 2)
           });
           for (const client of session.wsClients) {
             if (client !== ws && client.readyState === 1) {

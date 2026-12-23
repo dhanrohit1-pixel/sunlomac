@@ -1,6 +1,10 @@
 // ============================================================================
-//   SUN LO — Shared Two-Way Studio Talkback / Voice Chat Engine (v3.1.1)
-//   - Dedicated low-latency 16 kHz mono IMA ADPCM ("SUNLOVOI", ~67 kbps)
+//   SUN LO — Shared Two-Way Studio Talkback / Voice Chat Engine (v3.4.0)
+//   - True Multi-Speaker Mixer: independent per-speaker jitter buffers
+//     (keyed by byte 9 speakerId) + sqrt(N) gain scaling + tanh soft-limiter
+//     so 2, 3, 5, 10+ simultaneous speakers sound crystal clear (zero stutter!)
+//   - Dedicated low-latency 16 kHz mono IMA ADPCM ("SUNLOVOI", ~67 kbps/speaker)
+//   - Exact fractional-phase resampler + 7 kHz anti-aliasing LPF (zero pitch shift)
 //   - Discord-like voice DSP: Noise Cancellation (native NS + 85Hz HPF +
 //     3.6kHz presence + broadcast compressor) & Smart Adaptive Noise Gate
 //   - Selectable mic input with auto permission-unlock & hot-plug refresh
@@ -29,6 +33,21 @@
   ]);
   const IMA_INDEX_TABLE = new Int8Array([-1, -1, -1, -1, 2, 4, 6, 8, -1, -1, -1, -1, 2, 4, 6, 8]);
 
+  function generateLocalSpeakerId(isHost) {
+    if (isHost) return 1;
+    let r = 0;
+    try {
+      const a = new Uint8Array(1);
+      if (window.crypto && window.crypto.getRandomValues) {
+        window.crypto.getRandomValues(a);
+        r = a[0];
+      }
+    } catch (_) {}
+    if (!r) r = Math.floor(Math.random() * 253);
+    // Reserve 0 (legacy unknown) and 1 (host) -> listener range 2..254
+    return 2 + (r % 253);
+  }
+
   const CAPTURE_WORKLET_CODE = `
     class SunLoVoiceCaptureWorklet extends AudioWorkletProcessor {
       constructor(options) {
@@ -48,7 +67,7 @@
         const ch = input[0];
         const len = ch.length;
         if (len <= 0) return true;
-        // Exact fractional-phase linear interpolation resampler (zero pitch drift at any sample rate: 16k/22.05k/24k/44.1k/48k/88.2k/96k)
+        // Exact fractional-phase linear interpolation resampler (zero pitch drift at any sample rate)
         while (this.pos < len) {
           const i0 = Math.floor(this.pos);
           const i1 = i0 + 1;
@@ -72,113 +91,206 @@
     registerProcessor('sunlo-voice-capture', SunLoVoiceCaptureWorklet);
   `;
 
+  // Per-speaker independent jitter-buffered mixer (prevents A-B-A-B packet interleaving!)
   const PLAYBACK_WORKLET_CODE = `
     class SunLoVoicePlaybackWorklet extends AudioWorkletProcessor {
       constructor() {
         super();
-        this.cap = 16384; // ~1.0s @ 16 kHz
-        this.ring = new Float32Array(this.cap);
-        this.readIdx = 0;
-        this.writeIdx = 0;
-        this.avail = 0;
-        this.phase = 0;
-        this.inputRate = 16000.0;
-        this.stepRatio = this.inputRate / sampleRate;
-        this.playing = false;
-        this.fadeGain = 0;
-        this.lastOut = 0;
+        this.cap = 16384;        // ~1.0s @ 16 kHz per speaker
+        this.prefill = 1280;     // 80ms smooth jitter cushion @ 16 kHz
+        this.maxAvail = 4800;    // 300ms tight anti-lag cap per speaker
+        this.trimTarget = 1600;  // 100ms recovery target when trimming lag
+        this.maxIdleFrames = Math.round(sampleRate * 5); // prune idle streams after 5s
+        this.streams = new Map();
+        this.frameCounter = 0;
+        this.pruneTimer = 0;
         this.port.onmessage = (e) => {
           const d = e.data;
           if (!d) return;
           if (d.type === 'reset') {
-            this.readIdx = 0; this.writeIdx = 0; this.avail = 0;
-            this.phase = 0; this.playing = false; this.fadeGain = 0; this.lastOut = 0;
+            this.streams.clear();
             return;
           }
           let buf = null;
+          let speakerId = 0;
+          let pktRate = 16000;
           if (d instanceof ArrayBuffer) {
             buf = d;
           } else if (d.type === 'audio' && d.pcm instanceof ArrayBuffer) {
             buf = d.pcm;
-            const pktRate = Number(d.sampleRate);
-            if (pktRate >= 8000 && pktRate <= 192000 && pktRate !== this.inputRate) {
-              this.inputRate = pktRate;
-              this.stepRatio = pktRate / sampleRate;
-            }
+            speakerId = Number(d.speakerId) || 0;
+            const r = Number(d.sampleRate);
+            if (r >= 8000 && r <= 192000) pktRate = r;
           }
-          if (buf) {
-            const pcm = new Int16Array(buf);
-            const n = pcm.length;
-            if (n <= 0) return;
-            // Tight anti-lag cap (~360ms max @ 16kHz) so voice stays instantaneous
-            const maxAllowed = 5760;
-            if (this.avail + n > this.cap - 128 || this.avail > maxAllowed) {
-              const drop = Math.max(0, (this.avail + n) - 1600);
-              if (drop < this.avail) {
-                this.readIdx = (this.readIdx + drop) % this.cap;
-                this.avail -= drop;
-              } else {
-                this.readIdx = this.writeIdx;
-                this.avail = 0;
+          if (!buf) return;
+          const pcm = new Int16Array(buf);
+          const n = pcm.length;
+          if (n <= 0) return;
+
+          let st = this.streams.get(speakerId);
+          if (!st) {
+            if (this.streams.size >= 24) {
+              // Evict oldest idle speaker if room exceeds 24 simultaneous streams
+              let oldestKey = null;
+              let oldestFrame = Infinity;
+              for (const [k, v] of this.streams) {
+                if (v.lastFrame < oldestFrame) { oldestFrame = v.lastFrame; oldestKey = k; }
               }
-              this.phase = 0;
+              if (oldestKey !== null) this.streams.delete(oldestKey);
             }
-            for (let i = 0; i < n; i++) {
-              this.ring[this.writeIdx] = pcm[i] / 32768.0;
-              this.writeIdx = (this.writeIdx + 1) % this.cap;
-            }
-            this.avail += n;
+            st = {
+              ring: new Float32Array(this.cap),
+              readIdx: 0,
+              writeIdx: 0,
+              avail: 0,
+              phase: 0,
+              inputRate: pktRate,
+              stepRatio: pktRate / sampleRate,
+              playing: false,
+              fadeGain: 0,
+              lastOut: 0,
+              lastFrame: this.frameCounter
+            };
+            this.streams.set(speakerId, st);
           }
+
+          if (pktRate !== st.inputRate) {
+            st.inputRate = pktRate;
+            st.stepRatio = pktRate / sampleRate;
+          }
+          st.lastFrame = this.frameCounter;
+
+          // Per-speaker drift/lag trim ONLY affects the lagging speaker (never glitches others)
+          if (st.avail + n > this.cap - 128 || st.avail > this.maxAvail) {
+            const drop = Math.max(0, (st.avail + n) - this.trimTarget);
+            if (drop < st.avail) {
+              st.readIdx = (st.readIdx + drop) % this.cap;
+              st.avail -= drop;
+            } else {
+              st.readIdx = st.writeIdx;
+              st.avail = 0;
+            }
+            st.phase = 0;
+            st.fadeGain = 0; // gentle 8ms fade avoids click on trim
+          }
+
+          const ring = st.ring;
+          const cap = this.cap;
+          let wi = st.writeIdx;
+          for (let i = 0; i < n; i++) {
+            ring[wi] = pcm[i] / 32768.0;
+            wi++;
+            if (wi >= cap) wi = 0;
+          }
+          st.writeIdx = wi;
+          st.avail += n;
         };
       }
+
       process(_inputs, outputs) {
         const out = outputs[0];
         if (!out || out.length === 0) return true;
         const L = out[0];
         const R = out.length > 1 ? out[1] : null;
-        if (!this.playing) {
-          if (this.avail >= 960) { // 60ms prefill @ 16kHz
-            this.playing = true;
-            this.fadeGain = 0;
-          } else {
-            for (let i = 0; i < L.length; i++) {
-              this.lastOut *= 0.90;
-              L[i] = this.lastOut;
-              if (R) R[i] = this.lastOut;
+        const blockLen = L.length;
+        this.frameCounter += blockLen;
+
+        // Periodically evict stale speakers
+        this.pruneTimer += blockLen;
+        if (this.pruneTimer >= sampleRate) {
+          this.pruneTimer = 0;
+          const cutoff = this.frameCounter - this.maxIdleFrames;
+          for (const [k, st] of this.streams) {
+            if (!st.playing && st.avail <= 2 && st.lastFrame < cutoff) {
+              this.streams.delete(k);
             }
-            return true;
           }
         }
-        const ratio = this.stepRatio;
-        for (let i = 0; i < L.length; i++) {
-          if (this.avail <= 2) {
-            this.playing = false;
-            this.fadeGain = 0;
-            for (let j = i; j < L.length; j++) {
-              this.lastOut *= 0.88;
-              L[j] = this.lastOut;
-              if (R) R[j] = this.lastOut;
+
+        if (this.streams.size === 0) {
+          L.fill(0);
+          if (R) R.fill(0);
+          return true;
+        }
+
+        L.fill(0);
+        const cap = this.cap;
+        let activeCount = 0;
+
+        for (const st of this.streams.values()) {
+          if (!st.playing) {
+            if (st.avail >= this.prefill) {
+              st.playing = true;
+              st.fadeGain = 0;
+            } else if (Math.abs(st.lastOut) > 0.0001) {
+              for (let i = 0; i < blockLen; i++) {
+                st.lastOut *= 0.88;
+                L[i] += st.lastOut;
+              }
+              continue;
+            } else {
+              continue;
             }
-            return true;
           }
-          const i0 = this.readIdx;
-          const i1 = (i0 + 1) % this.cap;
-          let s = this.ring[i0] + (this.ring[i1] - this.ring[i0]) * this.phase;
-          if (this.fadeGain < 1.0) {
-            this.fadeGain = Math.min(1.0, this.fadeGain + 0.008);
-            s *= this.fadeGain;
+
+          activeCount++;
+          const ring = st.ring;
+          const ratio = st.stepRatio;
+          let ri = st.readIdx;
+          let av = st.avail;
+          let ph = st.phase;
+          let fg = st.fadeGain;
+          let lo = st.lastOut;
+
+          for (let i = 0; i < blockLen; i++) {
+            if (av <= 2) {
+              st.playing = false;
+              fg = 0;
+              for (let j = i; j < blockLen; j++) {
+                lo *= 0.86;
+                L[j] += lo;
+              }
+              break;
+            }
+            const ri1 = ri + 1 >= cap ? 0 : ri + 1;
+            let s = ring[ri] + (ring[ri1] - ring[ri]) * ph;
+            if (fg < 1.0) {
+              fg = Math.min(1.0, fg + 0.006);
+              s *= fg;
+            }
+            lo = s;
+            L[i] += s;
+            ph += ratio;
+            const adv = ph | 0;
+            if (adv > 0) {
+              const step = adv < av ? adv : av;
+              ri += step;
+              if (ri >= cap) ri -= cap;
+              av -= step;
+              ph -= adv;
+            }
           }
-          this.lastOut = s;
-          L[i] = s;
-          if (R) R[i] = s;
-          this.phase += ratio;
-          const adv = Math.floor(this.phase);
-          if (adv > 0) {
-            const step = Math.min(adv, this.avail);
-            this.readIdx = (this.readIdx + step) % this.cap;
-            this.avail -= step;
-            this.phase -= adv;
+
+          st.readIdx = ri;
+          st.avail = av;
+          st.phase = ph;
+          st.fadeGain = fg;
+          st.lastOut = lo;
+        }
+
+        // Clean multi-speaker headroom: sqrt(N) compensation + C1-continuous soft-clipper (zero kink/distortion!)
+        const norm = activeCount > 1 ? (1.0 / Math.sqrt(activeCount)) : 1.0;
+        const knee = 0.75;
+        const room = 1.0 - knee; // 0.25 -> smoothly asymptotes to +/-1.0 with slope 1.0 at knee
+        for (let i = 0; i < blockLen; i++) {
+          let v = L[i] * norm;
+          const a = v < 0 ? -v : v;
+          if (a > knee) {
+            const limited = knee + room * Math.tanh((a - knee) / room);
+            v = v < 0 ? -limited : limited;
           }
+          L[i] = v;
+          if (R) R[i] = v;
         }
         return true;
       }
@@ -186,13 +298,13 @@
     registerProcessor('sunlo-voice-playback', SunLoVoicePlaybackWorklet);
   `;
 
-  function encodeVoicePacket(floatSamples, encState, roleByte) {
+  function encodeVoicePacket(floatSamples, encState, roleByte, speakerId) {
     const n = floatSamples.length;
     const out = new Uint8Array(17 + Math.ceil(n / 2));
     out[0] = 0x53; out[1] = 0x55; out[2] = 0x4E; out[3] = 0x4C;
     out[4] = 0x4F; out[5] = 0x56; out[6] = 0x4F; out[7] = 0x49;
     out[8] = roleByte;
-    out[9] = 0;
+    out[9] = (speakerId & 0xFF);
     const view = new DataView(out.buffer);
     view.setUint16(10, VOICE_RATE / 100, true);
     view.setUint16(12, n, true);
@@ -240,6 +352,7 @@
     if (!bytes || bytes.length < 18) return null;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const senderRole = bytes[8];
+    const speakerId = bytes[9] || (senderRole === 1 ? 1 : 0);
     const sampleRate = view.getUint16(10, true) * 100;
     const frameCount = view.getUint16(12, true);
     if (frameCount <= 0 || frameCount > 4096 || sampleRate < 8000) return null;
@@ -271,7 +384,7 @@
       pcm[i++] = decOne(packed & 0x0F);
       if (i < frameCount) pcm[i++] = decOne((packed >> 4) & 0x0F);
     }
-    return { pcm, sampleRate, senderRole };
+    return { pcm, sampleRate, senderRole, speakerId };
   }
 
   function isVoicePacket(bytes) {
@@ -283,6 +396,7 @@
   function create(opts) {
     const role = opts.role === 'host' ? 'host' : 'listener';
     const roleByte = role === 'host' ? 1 : 2;
+    const mySpeakerId = generateLocalSpeakerId(role === 'host');
     const getWs = opts.getWs || (() => null);
     const getAudioCtx = opts.getAudioContext || (() => null);
     const onDuck = opts.onDuck || (() => {});
@@ -303,8 +417,8 @@
     let isTalking = false;
     let isRxMuted = false;
     let pttMode = false;
-    let ncEnabled = true;      // Noise Cancellation (native NS + 85Hz HPF + presence + compressor)
-    let gateEnabled = true;    // Smart adaptive voice gate (Discord/Krisp-style silence suppression)
+    let ncEnabled = true;      // Noise Cancellation (native NS + 85Hz HPF + 3.6kHz presence + compressor)
+    let gateEnabled = true;    // Smart adaptive voice gate
     let rxVolumePct = 100;     // 0..200% voice output volume
     let selectedDeviceId = '';
     let micPermUnlocked = false;
@@ -327,21 +441,23 @@
     let gateOpen = true;
     let gateGain = 1.0;
 
-    // Playback state
+    // Multi-speaker playback state
     let rxAudioCtx = null;
     let rxGainNode = null;
     let rxLimiter = null;
     let rxWorkletNode = null;
     let rxWorkletLoading = false;
     let rxWorkletReady = false;
-    let rxNextPlayTime = 0;
+    const rxFallbackPlayTimeBySpeaker = new Map(); // speakerId -> next scheduled AudioContext time
+    const activeSpeakers = new Map();              // speakerId -> { role, lastSeen }
+    let speakerSweepTimer = null;
     let remoteSpeaking = false;
     let remoteSpeakLabel = '';
-    let remoteSilenceTimer = null;
     let rxNeedsTapToHear = false;
     let txStarting = false;
     let lastErrorText = '';
     let deviceListTimer = null;
+    let lastAppliedVolKey = '';
 
     try {
       selectedDeviceId = localStorage.getItem(STORAGE_KEY_INPUT) || '';
@@ -356,19 +472,30 @@
 
     function setPill(text, cls, title) {
       if (!statusPill) return;
-      statusPill.textContent = text;
+      if (statusPill.textContent !== text) statusPill.textContent = text;
       statusPill.classList.remove('tx', 'rx', 'err', 'warn');
       if (cls) statusPill.classList.add(cls);
-      if (title !== undefined) statusPill.title = title;
+      if (title !== undefined && statusPill.title !== title) statusPill.title = title;
     }
 
-    function applyRxVolume() {
+    function applyRxVolume(force) {
+      const volKey = `${isRxMuted ? 1 : 0}|${rxVolumePct}|${rxGainNode ? 1 : 0}`;
+      if (!force && volKey === lastAppliedVolKey) return;
+      lastAppliedVolKey = volKey;
       if (volSlider) volSlider.value = String(rxVolumePct);
       if (volVal) volVal.textContent = isRxMuted ? 'MUTE' : `${rxVolumePct}%`;
       if (rxGainNode && rxAudioCtx) {
         const gain = isRxMuted ? 0.0 : (rxVolumePct / 100.0);
         rxGainNode.gain.setTargetAtTime(gain, rxAudioCtx.currentTime, 0.02);
       }
+    }
+
+    function computeSpeakerLabel() {
+      const count = activeSpeakers.size;
+      if (count <= 0) return '';
+      if (count > 1) return `${count} TALKING`;
+      const only = activeSpeakers.values().next().value;
+      return (only && (only.role === 1 || only.role === 'host')) ? 'HOST TALKING' : 'PEER TALKING';
     }
 
     function updateUiState() {
@@ -384,7 +511,7 @@
         btnMuteRx.classList.toggle('active', isRxMuted);
         btnMuteRx.textContent = isRxMuted ? 'MUTED' : 'VOL';
       }
-      applyRxVolume();
+      applyRxVolume(false);
 
       if (rxNeedsTapToHear && remoteSpeaking) {
         setPill('TAP TO HEAR', 'warn', 'Click here to unlock voice chat audio playback');
@@ -404,7 +531,6 @@
       }
     }
 
-    // Unlock real device labels in Chrome/Safari/Edge where enumerateDevices() hides inputs until permission is granted
     async function unlockMicPermissionsAndList() {
       if (unlockingMics) return;
       if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
@@ -486,7 +612,12 @@
       const ws = getWs();
       if (ws && ws.readyState === WebSocket.OPEN) {
         try {
-          ws.send(JSON.stringify({ type: 'voice_state', active: Boolean(active), sender: role }));
+          ws.send(JSON.stringify({
+            type: 'voice_state',
+            active: Boolean(active),
+            sender: role,
+            speakerId: mySpeakerId
+          }));
         } catch (_) {}
       }
     }
@@ -495,7 +626,6 @@
       if (!isTalking) return;
       const samples = new Float32Array(floatBuf);
 
-      // Compute raw frame RMS for smart adaptive noise gate
       let sumSq = 0;
       for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
       const rawRms = Math.sqrt(sumSq / Math.max(1, samples.length));
@@ -504,7 +634,6 @@
       let wasGated = false;
 
       if (gateEnabled) {
-        // Track quiet room floor slowly when below speech range
         if (rawRms < 0.045) {
           const alpha = rawRms < noiseFloorRms ? 0.12 : 0.015;
           noiseFloorRms = noiseFloorRms * (1 - alpha) + rawRms * alpha;
@@ -551,12 +680,11 @@
         levelFill.classList.toggle('gated', wasGated);
       }
 
-      // Discord-like bandwidth saver: skip transmitting completely silent gated frames
       if (wasGated) return;
 
-      const { packet } = encodeVoicePacket(gatedOut, encState, roleByte);
+      const { packet } = encodeVoicePacket(gatedOut, encState, roleByte, mySpeakerId);
       const ws = getWs();
-      if (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 24 * 1024) {
+      if (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 64 * 1024) {
         try {
           ws.send(packet);
         } catch (_) {}
@@ -599,21 +727,17 @@
       let tail = sourceNode;
 
       if (ncEnabled) {
-        // Discord-like broadcast vocal cleanup chain:
-        // 1. 85 Hz High-Pass (removes desk bumps, AC hum, fan rumble)
         const hpf = ctx.createBiquadFilter();
         hpf.type = 'highpass';
         hpf.frequency.value = 85;
         hpf.Q.value = 0.707;
 
-        // 2. Gentle 3.6 kHz vocal presence lift (cuts clearly through studio mix)
         const presence = ctx.createBiquadFilter();
         presence.type = 'peaking';
         presence.frequency.value = 3600;
         presence.Q.value = 0.9;
         presence.gain.value = 2.5;
 
-        // 3. Smooth broadcast compressor (levels whispers & loud laughs without distortion)
         const comp = ctx.createDynamicsCompressor();
         comp.threshold.value = -24;
         comp.knee.value = 18;
@@ -628,7 +752,6 @@
         tail = comp;
       }
 
-      // Always apply an anti-aliasing low-pass filter before downsampling to 16 kHz (8 kHz Nyquist)
       if (ctx.sampleRate > 16500) {
         const aaLpf = ctx.createBiquadFilter();
         aaLpf.type = 'lowpass';
@@ -819,7 +942,6 @@
       if (!rxGainNode || rxGainNode.context !== ctx) {
         rxGainNode = ctx.createGain();
         rxGainNode.gain.setValueAtTime(isRxMuted ? 0.0 : (rxVolumePct / 100.0), ctx.currentTime);
-        // Clean safety limiter so 200% voice boost stays loud & clear without digital clipping
         rxLimiter = ctx.createDynamicsCompressor();
         rxLimiter.threshold.value = -3;
         rxLimiter.knee.value = 6;
@@ -831,6 +953,8 @@
         rxWorkletNode = null;
         rxWorkletReady = false;
         rxWorkletLoading = false;
+        rxFallbackPlayTimeBySpeaker.clear();
+        lastAppliedVolKey = '';
       }
 
       if (!rxWorkletLoading && ctx.audioWorklet && typeof Blob !== 'undefined') {
@@ -859,18 +983,50 @@
       return ctx;
     }
 
-    function markRemoteSpeaking(senderRole) {
+    function ensureSpeakerSweeper() {
+      if (speakerSweepTimer) return;
+      speakerSweepTimer = setInterval(() => {
+        const now = Date.now();
+        let changed = false;
+        for (const [id, info] of activeSpeakers) {
+          if (now - info.lastSeen > 750) {
+            activeSpeakers.delete(id);
+            changed = true;
+          }
+        }
+        if (activeSpeakers.size === 0) {
+          clearInterval(speakerSweepTimer);
+          speakerSweepTimer = null;
+        }
+        if (changed) {
+          const wasSpeaking = remoteSpeaking;
+          remoteSpeaking = activeSpeakers.size > 0;
+          remoteSpeakLabel = computeSpeakerLabel();
+          if (wasSpeaking !== remoteSpeaking) onDuck(remoteSpeaking);
+          updateUiState();
+        }
+      }, 200);
+    }
+
+    function markRemoteSpeaking(senderRole, speakerId) {
+      const id = (speakerId !== undefined && speakerId !== null)
+        ? Number(speakerId)
+        : ((senderRole === 1 || senderRole === 'host') ? 1 : 0);
+      const prevCount = activeSpeakers.size;
+      const prevLabel = remoteSpeakLabel;
+      const wasSpeaking = remoteSpeaking;
+
+      activeSpeakers.set(id, { role: senderRole, lastSeen: Date.now() });
+      ensureSpeakerSweeper();
+
       remoteSpeaking = true;
-      remoteSpeakLabel = (senderRole === 1 || senderRole === 'host') ? 'HOST TALKING' : 'PEER TALKING';
-      onDuck(true);
-      updateUiState();
-      if (remoteSilenceTimer) clearTimeout(remoteSilenceTimer);
-      remoteSilenceTimer = setTimeout(() => {
-        remoteSpeaking = false;
-        remoteSpeakLabel = '';
-        onDuck(false);
+      remoteSpeakLabel = computeSpeakerLabel();
+
+      // Only trigger ducking / DOM repaint when speaker state actually changed (zero per-packet thrash!)
+      if (!wasSpeaking) onDuck(true);
+      if (!wasSpeaking || prevCount !== activeSpeakers.size || prevLabel !== remoteSpeakLabel) {
         updateUiState();
-      }, 650);
+      }
     }
 
     function handleBinary(arrayBuffer) {
@@ -882,21 +1038,26 @@
       if (!decoded) return true;
 
       const ctx = ensureRxPlaybackReady();
-      markRemoteSpeaking(decoded.senderRole);
+      markRemoteSpeaking(decoded.senderRole, decoded.speakerId);
 
       if (!ctx || ctx.state !== 'running' || isRxMuted) return true;
 
       if (rxWorkletReady && rxWorkletNode) {
         try {
           rxWorkletNode.port.postMessage(
-            { type: 'audio', pcm: decoded.pcm.buffer, sampleRate: decoded.sampleRate },
+            {
+              type: 'audio',
+              pcm: decoded.pcm.buffer,
+              sampleRate: decoded.sampleRate,
+              speakerId: decoded.speakerId
+            },
             [decoded.pcm.buffer]
           );
         } catch (_) {}
         return true;
       }
 
-      // Fallback AudioBufferSourceNode scheduling
+      // Per-speaker fallback AudioBufferSourceNode scheduling (never interleaves multiple talkers!)
       const len = decoded.pcm.length;
       const buf = ctx.createBuffer(1, len, decoded.sampleRate);
       const ch = buf.getChannelData(0);
@@ -905,24 +1066,32 @@
       src.buffer = buf;
       src.connect(rxGainNode);
       const now = ctx.currentTime;
-      if (rxNextPlayTime < now) rxNextPlayTime = now + 0.06;
-      else if (rxNextPlayTime > now + 0.35) rxNextPlayTime = now + 0.08;
-      src.start(rxNextPlayTime);
-      rxNextPlayTime += buf.duration;
+      const spkKey = decoded.speakerId || 0;
+      let nextTime = rxFallbackPlayTimeBySpeaker.get(spkKey) || 0;
+      if (nextTime < now) nextTime = now + 0.08;
+      else if (nextTime > now + 0.35) nextTime = now + 0.10;
+      src.start(nextTime);
+      rxFallbackPlayTimeBySpeaker.set(spkKey, nextTime + buf.duration);
       return true;
     }
 
     function handleState(data) {
       if (!data || data.type !== 'voice_state') return;
+      const id = (data.speakerId !== undefined && data.speakerId !== null)
+        ? Number(data.speakerId)
+        : ((data.sender === 'host' || data.sender === 1) ? 1 : 0);
+
       if (data.active) {
         ensureRxPlaybackReady();
-        markRemoteSpeaking(data.sender);
+        markRemoteSpeaking(data.sender, id);
       } else {
-        if (remoteSilenceTimer) { clearTimeout(remoteSilenceTimer); remoteSilenceTimer = null; }
-        remoteSpeaking = false;
-        remoteSpeakLabel = '';
-        onDuck(false);
-        updateUiState();
+        if (activeSpeakers.delete(id)) {
+          const wasSpeaking = remoteSpeaking;
+          remoteSpeaking = activeSpeakers.size > 0;
+          remoteSpeakLabel = computeSpeakerLabel();
+          if (wasSpeaking && !remoteSpeaking) onDuck(false);
+          updateUiState();
+        }
       }
     }
 
@@ -988,6 +1157,7 @@
       btnMuteRx.addEventListener('click', () => {
         isRxMuted = !isRxMuted;
         ensureRxPlaybackReady();
+        applyRxVolume(true);
         updateUiState();
       });
     }
@@ -1000,7 +1170,7 @@
           if (rxVolumePct > 0 && isRxMuted) isRxMuted = false;
           try { localStorage.setItem(STORAGE_KEY_VOL, String(rxVolumePct)); } catch (_) {}
           ensureRxPlaybackReady();
-          applyRxVolume();
+          applyRxVolume(true);
           if (btnMuteRx) {
             btnMuteRx.classList.toggle('active', isRxMuted);
             btnMuteRx.textContent = isRxMuted ? 'MUTED' : 'VOL';
@@ -1013,7 +1183,7 @@
         rxVolumePct = 100;
         isRxMuted = false;
         try { localStorage.setItem(STORAGE_KEY_VOL, '100'); } catch (_) {}
-        applyRxVolume();
+        applyRxVolume(true);
         updateUiState();
       });
     }
@@ -1027,7 +1197,6 @@
     }
 
     if (inputSelect) {
-      // Auto-unlock full device list in browsers that hide mic names prior to first permission grant
       inputSelect.addEventListener('mousedown', () => {
         if (!micPermUnlocked) unlockMicPermissionsAndList();
       });
@@ -1079,6 +1248,8 @@
       unlockMicPermissionsAndList,
       isTalking: () => isTalking,
       getStats: () => ({
+        speakerId: mySpeakerId,
+        activeSpeakerCount: activeSpeakers.size,
         ncEnabled,
         gateEnabled,
         rxVolumePct,
