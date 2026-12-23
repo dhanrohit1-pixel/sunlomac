@@ -1,4 +1,4 @@
-﻿/* ==========================================================================
+/* ==========================================================================
    SUN LO (Model ST-1 / RX-1) - Studio Vintage Hardware Console Stylesheet
    Edge-to-Edge Lossless Mastering Broadcaster & Client Receiver
    
@@ -2594,93 +2594,83 @@ body.plugin-host .top-bar-center {
 
 
 /* ==========================================================================
-   BEF SPECIAL EDITION — Hand-Drawn Anime Botanical Theme
-   Inspired by Studio Ghibli / Violet Evergarden anime ink art &
-   Neural DSP Archetype: Mateus Asato boutique floral framing.
-   Full brushed aluminum finish intact + crisp climbing flowers woven
-   around the knobs WITHOUT touching any knob, label, meter, or control!
+   BEF SPECIAL EDITION — Custom-Shop Obsidian Floral & Smoked-Glass Theme
+   Inspired by Ibanez JEM77FP / JEM77BFP pink & lavender custom finish.
+   Continuous non-repeated floral aluminum artwork + moody satin anodized
+   scrim + unified smoked-acrylic glass control plates across all 3 bays.
    ========================================================================== */
 
+body.bef-special-edition .bef-opt-sig {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 2px;
+  padding: 0 10px;
+  border-top: 1px solid rgba(236, 196, 232, 0.32);
+}
+body.bef-special-edition .bef-opt-script {
+  font-family: 'Allura', 'Snell Roundhand', 'Zapfino', 'Brush Script MT', 'Segoe Script', cursive;
+  font-size: 16.5px;
+  line-height: 1.05;
+  color: #f2c4dc;
+  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.85);
+}
+body.bef-special-edition .bef-opt-sub {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-style: italic;
+  font-weight: 600;
+  font-size: 9px;
+  letter-spacing: 0.16em;
+  text-transform: uppercase;
+  color: #d8c1e6;
+}
+
 body.bef-special-edition:not(.plugin-host) {
-  background-color: #261b34;
-  background-image:
-    radial-gradient(ellipse at 50% 45%, rgba(214, 189, 232, 0.14) 0%, rgba(30, 18, 44, 0.56) 100%),
-    url('bef_anime_bg.jpg');
-  background-size: cover;
-  background-position: center;
-  background-attachment: fixed;
+  background: radial-gradient(circle at 50% 45%, #17111f 0%, #07050a 100%);
 }
-
-body.bef-special-edition:not(.plugin-host) .console-chassis {
-  border-color: rgba(216, 184, 235, 0.62);
-  box-shadow:
-    0 26px 70px rgba(20, 10, 32, 0.78),
-    0 4px 16px rgba(48, 22, 68, 0.55),
-    0 0 0 1px rgba(246, 210, 234, 0.30),
-    inset 0 1px 1px rgba(255, 242, 250, 0.35);
-}
-
-/* Deep twilight plum-slate top & bottom bezel harmonizing with anime flowers */
 body.bef-special-edition .console-top-bar {
-  background: linear-gradient(180deg, #322443 0%, #1d1429 100%);
-  border-bottom: 1.5px solid rgba(214, 180, 232, 0.44);
-  box-shadow: 0 3px 12px rgba(24, 10, 38, 0.55);
+  background: linear-gradient(180deg, #17131d 0%, #0c0a10 100%);
+  border-bottom: 1px solid rgba(212, 172, 226, 0.28);
 }
-
 body.bef-special-edition .console-footer {
-  background: linear-gradient(180deg, #21172f 0%, #140e1d 100%);
-  border-top: 1.5px solid rgba(214, 180, 232, 0.34);
+  background: linear-gradient(180deg, #120f17 0%, #09070d 100%);
+  border-top: 1px solid rgba(212, 172, 226, 0.22);
 }
-
-/* Crisp hand-drawn anime lavender floral background bleeding around the 3 bays */
 body.bef-special-edition .console-modules-container {
-  position: relative;
-  background-color: #d2c2e4;
-  background-image:
-    linear-gradient(180deg, rgba(48, 28, 68, 0.14) 0%, rgba(226, 210, 242, 0.05) 50%, rgba(44, 24, 62, 0.18) 100%),
-    url('bef_anime_bg.jpg');
-  background-size: cover;
-  background-position: center;
-  padding: 10px 14px;
-  gap: 12px;
+  background: #09070d;
+  padding: 8px 10px;
+  gap: 8px;
 }
 
-/* Authentic brushed aluminum finish preserved 100% crisp & silvery */
+/* Continuous seamless JEM77FP/BFP brushed-aluminum pink & lavender floral canvas */
 body.bef-special-edition .console-module.module-brushed-metal {
-  background-color: #d8d4de;
-  background-image:
-    repeating-linear-gradient(180deg, rgba(255,255,255,0.08) 0px, rgba(255,255,255,0.08) 1px, transparent 1px, transparent 10px),
-    linear-gradient(180deg, rgba(255,250,255,0.34) 0%, rgba(242,232,248,0.12) 22%, rgba(84,56,104,0.04) 75%, rgba(48,30,64,0.18) 100%),
-    linear-gradient(90deg, rgba(255,248,255,0) 0%, rgba(255,248,255,0.16) 28%, rgba(255,252,255,0.28) 45%, rgba(255,248,255,0.10) 62%, rgba(255,248,255,0) 100%),
-    url('brushed_metal.jpg');
-  border: 1.5px solid rgba(206, 184, 222, 0.94);
+  background-color: #100d14;
+  background-image: url('jem_floral_master.jpg');
+  background-size: 1190px 670px;
+  background-repeat: no-repeat;
+  border: 1px solid rgba(214, 178, 228, 0.28);
   box-shadow:
-    inset 0 1.5px 0.5px rgba(255, 248, 255, 0.94),
-    inset 0 -1.5px 1px rgba(58, 38, 76, 0.34),
-    0 6px 18px rgba(32, 16, 48, 0.42);
+    inset 0 1px 0 rgba(255, 234, 248, 0.16),
+    inset 0 -1px 2px rgba(0, 0, 0, 0.75),
+    0 8px 22px rgba(0, 0, 0, 0.68);
 }
+body.bef-special-edition .module-input  { background-position: -10px -65px; }
+body.bef-special-edition .module-center { background-position: -400px -65px; }
+body.bef-special-edition .module-right  { background-position: -790px -65px; }
 
-/* Soft pearlescent blush sheen on outer edge of metal bays */
+/* Moody dark anodized satin scrim — keeps peonies & orchids velvety and calm */
 body.bef-special-edition .console-module.module-brushed-metal::after {
   content: '';
   position: absolute;
   inset: 0;
-  background: linear-gradient(135deg, rgba(244, 210, 232, 0.08) 0%, transparent 48%, rgba(190, 160, 224, 0.11) 100%);
+  background:
+    linear-gradient(180deg, rgba(10, 8, 14, 0.42) 0%, rgba(12, 9, 17, 0.34) 48%, rgba(8, 6, 12, 0.48) 100%),
+    repeating-linear-gradient(180deg, rgba(255,255,255,0.018) 0px, rgba(255,255,255,0.018) 1px, transparent 1px, transparent 6px);
   pointer-events: none;
   z-index: 0;
 }
 
-/* Container for crisp transparent hand-drawn anime climbing flower cutouts */
-.bef-anime-layer {
-  position: absolute !important;
-  inset: 0;
-  pointer-events: none !important;
-  overflow: hidden;
-  z-index: 1 !important;
-}
-
-/* Keep all interactive controls, knobs, meters, text & screws crisp above flowers */
-body.bef-special-edition .console-module.module-brushed-metal > *:not(.panel-screw):not(.bef-anime-layer) {
+body.bef-special-edition .console-module.module-brushed-metal > *:not(.panel-screw) {
   position: relative;
   z-index: 2;
 }
@@ -2688,72 +2678,153 @@ body.bef-special-edition .console-module.module-brushed-metal > .panel-screw {
   z-index: 4;
 }
 
-.bef-panel-art {
+/* LEFT BAY — Smoked-acrylic pickguard plate behind all 4 preamp knobs */
+body.bef-special-edition .module-input::before {
+  content: '';
   position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  object-fit: cover;
+  left: 10px;
+  right: 10px;
+  top: 174px;
+  bottom: 58px;
+  background: rgba(12, 9, 18, 0.62);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  border: 1px solid rgba(226, 192, 238, 0.24);
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 rgba(255, 236, 248, 0.14), 0 6px 18px rgba(0, 0, 0, 0.52);
   pointer-events: none;
-  user-select: none;
-  -webkit-user-drag: none;
-  filter: drop-shadow(0 2px 3px rgba(46, 22, 62, 0.16));
+  z-index: 1;
 }
 
-body.bef-receiver .bef-rx-right-art {
-  opacity: 0.72;
-  transform: translateY(10px);
+/* CENTER BAY — Refined matching smoked-glass trays */
+body.bef-special-edition .preset-matrix-container {
+  background: linear-gradient(180deg, rgba(14, 11, 20, 0.66) 0%, rgba(9, 7, 14, 0.72) 100%);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+  border: 1px solid rgba(226, 192, 238, 0.20);
+  border-radius: 10px;
+  padding: 8px 10px 9px 10px;
+  box-shadow: inset 0 1px 0 rgba(255, 236, 248, 0.12), inset 0 -1px 0 rgba(0, 0, 0, 0.45), 0 8px 22px rgba(0, 0, 0, 0.48);
+}
+body.bef-special-edition .preset-matrix-container .matrix-title {
+  color: #efe5f6;
+  letter-spacing: 0.16em;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+body.bef-special-edition .master-center-cell {
+  background: linear-gradient(180deg, rgba(14, 11, 20, 0.64) 0%, rgba(9, 7, 14, 0.70) 100%);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+  border: 1px solid rgba(226, 192, 238, 0.20);
+  border-radius: 12px;
+  padding: 10px 26px 9px 26px;
+  box-shadow: inset 0 1px 0 rgba(255, 236, 248, 0.13), inset 0 -1px 0 rgba(0, 0, 0, 0.45), 0 8px 22px rgba(0, 0, 0, 0.50);
 }
 
-/* Keep module heading crisp & subtly harmonized */
+/* RIGHT BAY — Precision-aligned smoked-glass panel enclosing OLED + Link + Voice Chat */
+body.bef-special-edition .module-right {
+  padding-left: 14px;
+  padding-right: 14px;
+}
+body.bef-special-edition .module-right::before {
+  content: '';
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  top: 41px;
+  height: 342px;
+  background: linear-gradient(180deg, rgba(14, 11, 20, 0.56) 0%, rgba(9, 7, 14, 0.64) 100%);
+  backdrop-filter: blur(7px);
+  -webkit-backdrop-filter: blur(7px);
+  border: 1px solid rgba(226, 192, 238, 0.20);
+  border-radius: 10px;
+  box-shadow: inset 0 1px 0 rgba(255, 236, 248, 0.12), inset 0 -1px 0 rgba(0, 0, 0, 0.42), 0 8px 22px rgba(0, 0, 0, 0.48);
+  pointer-events: none;
+  z-index: 1;
+}
+body.bef-special-edition .module-right .daw-session-display,
+body.bef-special-edition .module-right .broadcast-share-section,
+body.bef-special-edition .module-right .talkback-section {
+  border-color: rgba(214, 186, 232, 0.14);
+  box-shadow: inset 0 1px 3px rgba(0, 0, 0, 0.55);
+}
+body.bef-special-edition.bef-receiver .module-right::before {
+  height: auto;
+  bottom: 51px;
+}
+
+/* Matching smoked-glass headers, stamp plate & bottom button bezel */
 body.bef-special-edition .module-title-header {
-  border-bottom-color: rgba(122, 82, 148, 0.25);
+  background: linear-gradient(180deg, rgba(16, 12, 22, 0.72) 0%, rgba(10, 8, 15, 0.78) 100%);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  border: 1px solid rgba(226, 192, 238, 0.22);
+  border-radius: 7px;
+  padding: 3px 10px;
+  box-shadow: inset 0 1px 0 rgba(255, 236, 248, 0.10), 0 3px 10px rgba(0, 0, 0, 0.46);
+  margin-bottom: 4px;
 }
 body.bef-special-edition .module-heading {
-  color: #21152c;
-  text-shadow: 0 1px 0 rgba(255, 248, 255, 0.92);
+  color: #f6effa;
+  text-shadow: 0 1px 2px rgba(0, 0, 0, 0.95);
+  letter-spacing: 0.16em;
 }
-
-/* Subtle lavender etched stamp plate with delicate inline "Bef Special Edition" signature */
 body.bef-special-edition .hand-etched-stamp-plate {
-  background: linear-gradient(180deg, #c6bdcf 0%, #dcd4e3 42%, #bfb4ca 100%);
-  border-color: #8f7b9e;
-  box-shadow:
-    inset 0 2px 4px rgba(48, 28, 66, 0.30),
-    inset 0 -1px 2px rgba(255, 248, 255, 0.85),
-    0 1px 2px rgba(255, 246, 255, 0.65);
-  margin-bottom: 5px;
+  background: linear-gradient(180deg, rgba(20, 16, 28, 0.84) 0%, rgba(11, 8, 16, 0.88) 100%);
+  backdrop-filter: blur(5px);
+  -webkit-backdrop-filter: blur(5px);
+  border: 1px solid rgba(226, 192, 238, 0.28);
+  border-radius: 8px;
+  box-shadow: inset 0 1px 0 rgba(255, 232, 248, 0.14), 0 4px 12px rgba(0, 0, 0, 0.52);
+  margin-bottom: 4px;
   padding: 4px 8px;
 }
+body.bef-special-edition .stamp-inner-recess { border-color: rgba(226, 192, 235, 0.20); }
+body.bef-special-edition .stamp-brand-title { color: #f8f2fc; text-shadow: 0 2px 6px rgba(0, 0, 0, 0.85); }
+body.bef-special-edition .stamp-model-text,
+body.bef-special-edition .stamp-subtitle { color: #d8c2e6; text-shadow: 0 1px 2px rgba(0, 0, 0, 0.9); }
+body.bef-special-edition .stamp-rule { background: rgba(224, 186, 232, 0.42); }
 
-.bef-stamp-signature {
-  display: inline-flex;
-  align-items: baseline;
-  gap: 5px;
-  margin-top: 1px;
-  padding: 0 8px;
-  border-top: 1px solid rgba(138, 92, 148, 0.28);
-}
-.bef-stamp-script {
-  font-family: 'Allura', 'Snell Roundhand', 'Zapfino', 'Brush Script MT', 'Segoe Script', cursive;
-  font-size: 16px;
-  line-height: 1.05;
-  color: #6b2f6c;
-  text-shadow: 0 1px 0 rgba(255, 246, 255, 0.8);
-}
-.bef-stamp-tag {
-  font-family: 'Cormorant Garamond', Georgia, serif;
-  font-style: italic;
-  font-weight: 600;
-  font-size: 9.5px;
-  letter-spacing: 0.14em;
-  text-transform: uppercase;
-  color: #5b436e;
+body.bef-special-edition .button-strip-bottom {
+  background: linear-gradient(180deg, rgba(14, 11, 20, 0.66) 0%, rgba(9, 7, 14, 0.74) 100%);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  padding: 4px;
+  border-radius: 8px;
+  border: 1px solid rgba(226, 192, 238, 0.20);
+  box-shadow: inset 0 1px 0 rgba(255, 236, 248, 0.10), 0 4px 12px rgba(0, 0, 0, 0.50);
+  z-index: 3;
 }
 
-body.bef-special-edition .live-status-pill {
-  border-color: rgba(214, 180, 232, 0.35);
+/* Clean borderless knob captions & value readouts floating directly on smoked glass */
+body.bef-special-edition .module-input .knob-dial-frame {
+  background: radial-gradient(circle, rgba(14, 10, 22, 0.58) 0%, rgba(14, 10, 22, 0.30) 68%, transparent 73%);
+  border-radius: 50%;
 }
-body.bef-special-edition .sample-rate-tag {
-  color: #cdb8dc;
+body.bef-special-edition .tick-label {
+  fill: #f8f4fb;
+  font-weight: 900;
+  font-size: 10px;
+  filter: drop-shadow(0 1px 2px rgba(0, 0, 0, 1));
+}
+body.bef-special-edition .knob-caption-top {
+  color: #fbf7fe;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+body.bef-special-edition .knob-value-readout {
+  color: #f4e4fc;
+  font-weight: 700;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.95);
+  background: transparent;
+  border: none;
+  padding: 0;
+}
+body.bef-special-edition .vu-meter-enclosure {
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.65), 0 0 0 1px rgba(226, 192, 238, 0.22);
+  border-radius: 6px;
 }
