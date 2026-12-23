@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0, minimum-scale=0.5, maximum-scale=3.0, user-scalable=yes, viewport-fit=cover">
-  <title>SUN LO (ST-1) - Studio Mastering Reciever</title>
+  <title>SUN LO (ST-1) - Studio Master Receiver</title>
 
   <!-- iOS & Mobile Web App PWA Metadata -->
   <meta name="apple-mobile-web-app-capable" content="yes">
@@ -102,7 +102,7 @@
                 <span class="stamp-model-text">MODEL ST-1</span>
                 <span class="stamp-rule"></span>
               </div>
-              <div class="stamp-subtitle">STUDIO MASTER RECIEVER</div>
+              <div class="stamp-subtitle">STUDIO MASTER RECEIVER</div>
               <div class="stamp-screw bottom-left"></div>
               <div class="stamp-screw bottom-right"></div>
             </div>
@@ -281,7 +281,7 @@
 
                   <!-- Vintage Brand Stamp -->
                   <text x="160" y="104" class="vu-brand">SUN LO // MODEL RX-1</text>
-                  <text x="160" y="118" class="vu-sub-brand">STUDIO MASTER RECIEVER</text>
+                  <text x="160" y="118" class="vu-sub-brand">STUDIO MASTER RECEIVER</text>
 
                   <!-- Left and Right Needle Elements (Full Sweep Pivot at 160, 152) -->
                   <line id="needleLeft" x1="160" y1="152" x2="160" y2="24" stroke="#111111" stroke-width="1.8" stroke-linecap="round" />
@@ -388,36 +388,27 @@
                 <span class="telem-label">KEY</span>
                 <span class="telem-val accent" id="dawKeyText">NO INPUT</span>
               </div>
-            </div>
-          </div>
-
-          <!-- Twin Warm Amber Nixie Tubes: Latency & Listener Counter -->
-          <div class="nixie-counters-container">
-            <div class="nixie-counter-card">
-              <span class="nixie-counter-label">PING LATENCY:</span>
-              <div class="nixie-tube-display"><span id="nixieLatency">24</span> <span style="font-size: 8px;">MS</span></div>
-            </div>
-            <div class="nixie-counter-card">
-              <span class="nixie-counter-label">PEERS:</span>
-              <div class="nixie-tube-display green" id="nixieListeners">1</div>
-            </div>
-          </div>
-
-          <!-- Live Transmission Status Box -->
-          <div class="tx-status-container">
-            <div class="tx-pulse-indicator">
-              <span class="pulse-beacon" id="livePulseDot"></span>
-              <span class="tx-badge">LIVE STREAM MONITOR</span>
+              <div class="telemetry-block">
+                <span class="telem-label">LATENCY</span>
+                <span class="telem-val accent telem-inline"><span id="nixieLatency">24</span><span class="telem-unit">ms</span></span>
+              </div>
+              <div class="telemetry-block">
+                <span class="telem-label">PEERS</span>
+                <span class="telem-val accent" id="nixieListeners">1</span>
+              </div>
             </div>
           </div>
 
           <!-- Stream Link Bar & Prominent Glowing CONNECT Button -->
-          <div class="broadcast-share-section">
-            <span class="share-title">STREAM / SESSION ADDRESS:</span>
+          <div class="broadcast-share-section receiver-connect-card">
+            <div class="share-header-row">
+              <span class="share-title">SESSION LINK</span>
+              <span class="tx-inline-indicator"><span class="pulse-beacon" id="livePulseDot"></span>LIVE MONITOR</span>
+            </div>
             <div class="broadcast-link-bar">
               <input type="text" class="stream-url-field" id="streamUrlField" placeholder="Paste session broadcast link..." />
             </div>
-            <div class="receiver-connect-action-bar">
+            <div class="receiver-connect-action-bar compact">
               <button class="receiver-connect-btn" id="btnConnectStream" title="Connect to live broadcast stream and begin listening">
                 <div class="receiver-connect-lens" id="connectBoxLens">
                   <span class="connect-light-text" id="connectBtnText">CONNECT</span>
@@ -426,11 +417,11 @@
             </div>
           </div>
 
-          <!-- Studio Talkback / Voice Chat Section (Two-Way Voice Back to Host) -->
+          <!-- Studio Talkback / Voice Chat Rack (Discord-Style NC + Smart Gate + Volume) -->
           <div class="talkback-section talkback-receiver" id="talkbackSection">
             <div class="talkback-header-row">
-              <span class="share-title">VOICE CHAT / TALKBACK:</span>
-              <div class="voice-meter-track" title="Microphone Input Level">
+              <span class="share-title">VOICE CHAT</span>
+              <div class="voice-meter-track" title="Microphone Input Level (dims when gated)">
                 <div class="voice-meter-fill" id="voiceLevelFill"></div>
               </div>
               <span class="voice-status-pill" id="voiceStatusPill" title="Voice chat status">READY</span>
@@ -440,15 +431,21 @@
               <select class="voice-input-select" id="voiceInputSelect" title="Select microphone input for Talkback voice chat">
                 <option value="">System Default Mic</option>
               </select>
-              <button type="button" class="voice-refresh-btn" id="btnRefreshVoiceInputs" title="Refresh microphone input devices">&#x21bb;</button>
+              <button type="button" class="voice-refresh-btn" id="btnRefreshVoiceInputs" title="Unlock &amp; refresh all microphone inputs">&#x21bb;</button>
             </div>
             <div class="talkback-controls-row">
               <button type="button" class="voice-talk-btn" id="btnVoiceTalk" title="Talk live back to the host studio">
                 <span class="voice-talk-led" id="voiceTalkLed"></span>
                 <span class="voice-talk-text" id="voiceTalkText">TALK</span>
               </button>
+              <button type="button" class="voice-mini-btn dsp-nc active" id="btnVoiceNc" title="Noise Cancellation: browser NS + 85Hz rumble filter + vocal clarity + compressor">NC</button>
+              <button type="button" class="voice-mini-btn dsp-gate active" id="btnVoiceGate" title="Smart Voice Gate: mutes background hiss &amp; keyboard noise between words">GATE</button>
               <button type="button" class="voice-mini-btn" id="btnVoiceMode" title="Switch between Latch (click toggle) and Hold (push-to-talk)">LATCH</button>
-              <button type="button" class="voice-mini-btn rx-btn" id="btnVoiceMuteRx" title="Mute or unmute incoming host voice chat">RX ON</button>
+            </div>
+            <div class="talkback-volume-row">
+              <button type="button" class="voice-vol-mute-btn" id="btnVoiceMuteRx" title="Mute or unmute incoming host voice chat">VOL</button>
+              <input type="range" class="voice-volume-slider" id="voiceVolumeSlider" min="0" max="200" step="1" value="100" title="Voice chat speaker volume (0%–200%, double-click to reset to 100%)" />
+              <span class="voice-volume-val" id="voiceVolumeVal">100%</span>
             </div>
           </div>
 
@@ -488,7 +485,7 @@
           <span class="footer-banner" id="bannerText">STUDIO QUALITY AUDIO &bull; ZERO-LOSS MONITORING</span>
         </div>
         <div class="footer-right">
-          <span class="footer-id">SUN LO // MODEL ST-1 MASTER RECIEVER</span>
+          <span class="footer-id">SUN LO // MODEL ST-1 MASTER RECEIVER</span>
         </div>
       </footer>
 

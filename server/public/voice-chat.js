@@ -1,19 +1,22 @@
 // ============================================================================
-//   SUN LO — Shared Two-Way Studio Talkback / Voice Chat Engine (v3.0.0)
+//   SUN LO — Shared Two-Way Studio Talkback / Voice Chat Engine (v3.1.0)
 //   - Dedicated low-latency 16 kHz mono IMA ADPCM ("SUNLOVOI", ~67 kbps)
-//   - Zero ffmpeg / zero MSE / zero external deps — works on WebView2, WKWebView,
-//     Chrome, Safari, iOS Safari, Android WebView, and Firefox
-//   - Selectable microphone input with hot-plug refresh & persistent preference
-//   - Toggle (LATCH) and Push-to-Talk (HOLD) modes + Mute RX + Music Auto-Ducking
-//   - Native echo cancellation, noise suppression, and auto gain control
+//   - Discord-like voice DSP: Noise Cancellation (native NS + 85Hz HPF +
+//     3.6kHz presence + broadcast compressor) & Smart Adaptive Noise Gate
+//   - Selectable mic input with auto permission-unlock & hot-plug refresh
+//   - Per-side Voice Output Volume (0%–200% clean boosted limiter) + Mute RX
+//   - Latch (toggle) & Hold (push-to-talk) modes + Music Auto-Ducking
 // ============================================================================
 (function () {
   'use strict';
 
   const VOICE_RATE = 16000;
-  const VOICE_FRAME_SAMPLES = 640; // 40 ms @ 16 kHz (25 pkt/s, 337 bytes/pkt = ~67 kbps)
+  const VOICE_FRAME_SAMPLES = 640; // 40 ms @ 16 kHz (25 pkt/s, 337 B/pkt = ~67 kbps)
   const STORAGE_KEY_INPUT = 'sunlo_voice_input_id';
   const STORAGE_KEY_MODE = 'sunlo_voice_mode';
+  const STORAGE_KEY_NC = 'sunlo_voice_nc';
+  const STORAGE_KEY_GATE = 'sunlo_voice_gate';
+  const STORAGE_KEY_VOL = 'sunlo_voice_rx_vol';
 
   const IMA_STEP_TABLE = new Int32Array([
     7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45,
@@ -45,8 +48,7 @@
           this.acc += ch[i];
           this.phase += 1.0;
           if (this.phase >= this.ratio) {
-            const sample = this.acc / this.phase;
-            this.out[this.outIdx++] = sample;
+            this.out[this.outIdx++] = this.acc / this.phase;
             this.acc = 0;
             this.phase = 0;
             if (this.outIdx >= 640) {
@@ -167,10 +169,9 @@
   function encodeVoicePacket(floatSamples, encState, roleByte) {
     const n = floatSamples.length;
     const out = new Uint8Array(17 + Math.ceil(n / 2));
-    // "SUNLOVOI"
     out[0] = 0x53; out[1] = 0x55; out[2] = 0x4E; out[3] = 0x4C;
     out[4] = 0x4F; out[5] = 0x56; out[6] = 0x4F; out[7] = 0x49;
-    out[8] = roleByte; // 1 = host, 2 = listener
+    out[8] = roleByte;
     out[9] = 0;
     const view = new DataView(out.buffer);
     view.setUint16(10, VOICE_RATE / 100, true);
@@ -272,15 +273,26 @@
     const inputSelect = document.getElementById('voiceInputSelect');
     const btnRefresh = document.getElementById('btnRefreshVoiceInputs');
     const btnMode = document.getElementById('btnVoiceMode');
+    const btnNc = document.getElementById('btnVoiceNc');
+    const btnGate = document.getElementById('btnVoiceGate');
     const btnMuteRx = document.getElementById('btnVoiceMuteRx');
+    const volSlider = document.getElementById('voiceVolumeSlider');
+    const volVal = document.getElementById('voiceVolumeVal');
     const levelFill = document.getElementById('voiceLevelFill');
 
     let isTalking = false;
     let isRxMuted = false;
-    let pttMode = false; // false = LATCH (toggle), true = HOLD (push-to-talk)
+    let pttMode = false;
+    let ncEnabled = true;      // Noise Cancellation (native NS + 85Hz HPF + presence + compressor)
+    let gateEnabled = true;    // Smart adaptive voice gate (Discord/Krisp-style silence suppression)
+    let rxVolumePct = 100;     // 0..200% voice output volume
     let selectedDeviceId = '';
+    let micPermUnlocked = false;
+    let unlockingMics = false;
+
     let micStream = null;
     let micSource = null;
+    let txChainNodes = [];
     let captureCtx = null;
     let captureNode = null;
     let captureWorkletReady = false;
@@ -289,9 +301,16 @@
     let captureFallbackPhase = 0;
     let encState = { pred: 0, idx: 0 };
 
+    // Adaptive noise gate state
+    let noiseFloorRms = 0.004;
+    let gateHoldFrames = 0;
+    let gateOpen = true;
+    let gateGain = 1.0;
+
     // Playback state
     let rxAudioCtx = null;
     let rxGainNode = null;
+    let rxLimiter = null;
     let rxWorkletNode = null;
     let rxWorkletLoading = false;
     let rxWorkletReady = false;
@@ -299,6 +318,7 @@
     let remoteSpeaking = false;
     let remoteSpeakLabel = '';
     let remoteSilenceTimer = null;
+    let rxNeedsTapToHear = false;
     let txStarting = false;
     let lastErrorText = '';
     let deviceListTimer = null;
@@ -306,14 +326,29 @@
     try {
       selectedDeviceId = localStorage.getItem(STORAGE_KEY_INPUT) || '';
       pttMode = localStorage.getItem(STORAGE_KEY_MODE) === 'hold';
+      const savedNc = localStorage.getItem(STORAGE_KEY_NC);
+      if (savedNc === '0') ncEnabled = false;
+      const savedGate = localStorage.getItem(STORAGE_KEY_GATE);
+      if (savedGate === '0') gateEnabled = false;
+      const savedVol = parseInt(localStorage.getItem(STORAGE_KEY_VOL) || '100', 10);
+      if (!isNaN(savedVol) && savedVol >= 0 && savedVol <= 200) rxVolumePct = savedVol;
     } catch (_) {}
 
     function setPill(text, cls, title) {
       if (!statusPill) return;
       statusPill.textContent = text;
-      statusPill.classList.remove('tx', 'rx', 'err');
+      statusPill.classList.remove('tx', 'rx', 'err', 'warn');
       if (cls) statusPill.classList.add(cls);
       if (title !== undefined) statusPill.title = title;
+    }
+
+    function applyRxVolume() {
+      if (volSlider) volSlider.value = String(rxVolumePct);
+      if (volVal) volVal.textContent = isRxMuted ? 'MUTE' : `${rxVolumePct}%`;
+      if (rxGainNode && rxAudioCtx) {
+        const gain = isRxMuted ? 0.0 : (rxVolumePct / 100.0);
+        rxGainNode.gain.setTargetAtTime(gain, rxAudioCtx.currentTime, 0.02);
+      }
     }
 
     function updateUiState() {
@@ -323,16 +358,18 @@
         btnMode.textContent = pttMode ? 'HOLD' : 'LATCH';
         btnMode.classList.toggle('active', pttMode);
       }
+      if (btnNc) btnNc.classList.toggle('active', ncEnabled);
+      if (btnGate) btnGate.classList.toggle('active', gateEnabled);
       if (btnMuteRx) {
         btnMuteRx.classList.toggle('active', isRxMuted);
-        btnMuteRx.textContent = isRxMuted ? 'RX MUTE' : 'RX ON';
+        btnMuteRx.textContent = isRxMuted ? 'MUTED' : 'VOL';
       }
-      if (rxGainNode && rxAudioCtx) {
-        rxGainNode.gain.setTargetAtTime(isRxMuted ? 0.0 : 1.0, rxAudioCtx.currentTime, 0.02);
-      }
+      applyRxVolume();
 
-      if (isTalking) {
-        setPill('MIC LIVE', 'tx', 'Transmitting voice chat to session');
+      if (rxNeedsTapToHear && remoteSpeaking) {
+        setPill('TAP TO HEAR', 'warn', 'Click here to unlock voice chat audio playback');
+      } else if (isTalking) {
+        setPill(gateEnabled && !gateOpen ? 'GATED' : 'MIC LIVE', gateEnabled && !gateOpen ? 'warn' : 'tx', 'Transmitting voice chat to session');
       } else if (remoteSpeaking) {
         setPill(remoteSpeakLabel || 'INCOMING', 'rx', 'Receiving voice chat');
       } else if (lastErrorText) {
@@ -343,7 +380,36 @@
 
       if (!isTalking && levelFill) {
         levelFill.style.width = '0%';
+        levelFill.classList.remove('gated');
       }
+    }
+
+    // Unlock real device labels in Chrome/Safari/Edge where enumerateDevices() hides inputs until permission is granted
+    async function unlockMicPermissionsAndList() {
+      if (unlockingMics) return;
+      if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) return;
+      if (micPermUnlocked || isTalking) {
+        await refreshInputDevices();
+        return;
+      }
+      unlockingMics = true;
+      try {
+        const tempStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        micPermUnlocked = true;
+        lastErrorText = '';
+        tempStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+      } catch (err) {
+        const name = (err && err.name) || '';
+        if (name === 'NotAllowedError' || name === 'PermissionDeniedError') {
+          lastErrorText = 'MIC BLOCKED';
+        } else if (name === 'NotFoundError' || name === 'DevicesNotFoundError') {
+          lastErrorText = 'NO MIC FOUND';
+        }
+      } finally {
+        unlockingMics = false;
+      }
+      await refreshInputDevices();
+      updateUiState();
     }
 
     async function refreshInputDevices() {
@@ -359,30 +425,37 @@
       try {
         const devices = await navigator.mediaDevices.enumerateDevices();
         const inputs = devices.filter((d) => d.kind === 'audioinput');
+        const hasRealLabels = inputs.some((d) => Boolean(d.label));
+        if (hasRealLabels) micPermUnlocked = true;
+
         const prev = selectedDeviceId || inputSelect.value || '';
         inputSelect.innerHTML = '';
 
         const defOpt = document.createElement('option');
         defOpt.value = '';
-        defOpt.textContent = 'System Default Mic';
+        defOpt.textContent = hasRealLabels ? 'System Default Mic' : 'Click Refresh to Show All Mics…';
         inputSelect.appendChild(defOpt);
 
+        const seen = new Set();
         let foundPrev = false;
-        inputs.forEach((d, idx) => {
-          if (d.deviceId === 'default' || d.deviceId === 'communications') return;
+        let count = 0;
+        inputs.forEach((d) => {
+          if (!d.deviceId || d.deviceId === 'default' || d.deviceId === 'communications') return;
+          if (seen.has(d.deviceId)) return;
+          seen.add(d.deviceId);
+          count++;
           const opt = document.createElement('option');
           opt.value = d.deviceId;
-          opt.textContent = d.label || `Microphone ${idx + 1}`;
+          opt.textContent = d.label || `Microphone ${count}`;
           if (d.deviceId === prev) foundPrev = true;
           inputSelect.appendChild(opt);
         });
 
         if (prev && foundPrev) {
           inputSelect.value = prev;
-        } else if (prev && !foundPrev) {
-          // Keep default if unplugged
+        } else if (hasRealLabels && prev && !foundPrev) {
           inputSelect.value = '';
-          if (inputs.some((d) => d.label)) selectedDeviceId = '';
+          selectedDeviceId = '';
         } else {
           inputSelect.value = '';
         }
@@ -401,16 +474,87 @@
     function handleEncodedFloatFrame(floatBuf) {
       if (!isTalking) return;
       const samples = new Float32Array(floatBuf);
-      const { packet, rms } = encodeVoicePacket(samples, encState, roleByte);
-      if (levelFill) {
-        const pct = Math.min(100, Math.round(Math.pow(Math.min(1, rms * 3.8), 0.7) * 100));
-        levelFill.style.width = `${pct}%`;
+
+      // Compute raw frame RMS for smart adaptive noise gate
+      let sumSq = 0;
+      for (let i = 0; i < samples.length; i++) sumSq += samples[i] * samples[i];
+      const rawRms = Math.sqrt(sumSq / Math.max(1, samples.length));
+
+      let gatedOut = samples;
+      let wasGated = false;
+
+      if (gateEnabled) {
+        // Track quiet room floor slowly when below speech range
+        if (rawRms < 0.045) {
+          const alpha = rawRms < noiseFloorRms ? 0.12 : 0.015;
+          noiseFloorRms = noiseFloorRms * (1 - alpha) + rawRms * alpha;
+        }
+        const openThresh = Math.max(0.012, Math.min(0.06, noiseFloorRms * 2.6 + 0.008));
+        const closeThresh = openThresh * 0.65;
+
+        if (rawRms >= openThresh) {
+          gateOpen = true;
+          gateHoldFrames = 6; // ~240ms hold avoids chopping soft endings
+        } else if (gateOpen && rawRms < closeThresh) {
+          if (gateHoldFrames > 0) {
+            gateHoldFrames--;
+          } else {
+            gateOpen = false;
+          }
+        }
+
+        const prevOpen = gateGain > 0.5;
+        const targetGain = gateOpen ? 1.0 : 0.0;
+        if (targetGain !== gateGain) {
+          gatedOut = new Float32Array(samples.length);
+          const step = (targetGain - gateGain) / samples.length;
+          let g = gateGain;
+          for (let i = 0; i < samples.length; i++) {
+            g += step;
+            gatedOut[i] = samples[i] * g;
+          }
+          gateGain = targetGain;
+        } else if (!gateOpen) {
+          wasGated = true;
+        }
+
+        if (prevOpen !== gateOpen) updateUiState();
+      } else {
+        gateOpen = true;
+        gateGain = 1.0;
       }
+
+      if (levelFill) {
+        const displayRms = wasGated ? rawRms * 0.35 : rawRms;
+        const pct = Math.min(100, Math.round(Math.pow(Math.min(1, displayRms * 4.2), 0.7) * 100));
+        levelFill.style.width = `${pct}%`;
+        levelFill.classList.toggle('gated', wasGated);
+      }
+
+      // Discord-like bandwidth saver: skip transmitting completely silent gated frames
+      if (wasGated) return;
+
+      const { packet } = encodeVoicePacket(gatedOut, encState, roleByte);
       const ws = getWs();
       if (ws && ws.readyState === WebSocket.OPEN && ws.bufferedAmount < 24 * 1024) {
         try {
           ws.send(packet);
         } catch (_) {}
+      }
+    }
+
+    function teardownTxChain() {
+      if (captureNode) {
+        try { captureNode.disconnect(); } catch (_) {}
+        captureNode = null;
+      }
+      for (const node of txChainNodes) {
+        try { node.disconnect(); } catch (_) {}
+      }
+      txChainNodes = [];
+      if (micSource) {
+        try { micSource.disconnect(); } catch (_) {}
+        micSource = null;
       }
     }
 
@@ -430,6 +574,38 @@
       return captureCtx;
     }
 
+    function buildTxDspInput(ctx, sourceNode) {
+      if (!ncEnabled) return sourceNode;
+
+      // Discord-like broadcast vocal cleanup chain:
+      // 1. 85 Hz High-Pass (removes desk bumps, AC hum, fan rumble)
+      const hpf = ctx.createBiquadFilter();
+      hpf.type = 'highpass';
+      hpf.frequency.value = 85;
+      hpf.Q.value = 0.707;
+
+      // 2. Gentle 3.6 kHz vocal presence lift (cuts clearly through studio mix)
+      const presence = ctx.createBiquadFilter();
+      presence.type = 'peaking';
+      presence.frequency.value = 3600;
+      presence.Q.value = 0.9;
+      presence.gain.value = 2.5;
+
+      // 3. Smooth broadcast compressor (levels whispers & loud laughs without distortion)
+      const comp = ctx.createDynamicsCompressor();
+      comp.threshold.value = -24;
+      comp.knee.value = 18;
+      comp.ratio.value = 4;
+      comp.attack.value = 0.005;
+      comp.release.value = 0.14;
+
+      sourceNode.connect(hpf);
+      hpf.connect(presence);
+      presence.connect(comp);
+      txChainNodes = [hpf, presence, comp];
+      return comp;
+    }
+
     async function startTalking() {
       if (isTalking || txStarting) return;
       txStarting = true;
@@ -444,8 +620,8 @@
       const desiredId = (inputSelect && inputSelect.value) || selectedDeviceId || '';
       const baseAudio = {
         echoCancellation: true,
-        noiseSuppression: true,
-        autoGainControl: true,
+        noiseSuppression: ncEnabled,
+        autoGainControl: ncEnabled,
         channelCount: 1
       };
 
@@ -477,14 +653,20 @@
         return;
       }
 
+      micPermUnlocked = true;
       micStream = stream;
       encState = { pred: 0, idx: 0 };
+      noiseFloorRms = 0.004;
+      gateHoldFrames = 0;
+      gateOpen = true;
+      gateGain = 1.0;
+
       const ctx = await ensureCaptureContext();
-      await refreshInputDevices(); // Populate full device names once permission is granted
+      await refreshInputDevices();
 
       micSource = ctx.createMediaStreamSource(stream);
+      const dspOutput = buildTxDspInput(ctx, micSource);
 
-      // Prefer glitch-free AudioWorklet resampling capture; fall back to ScriptProcessorNode
       let usedWorklet = false;
       if (ctx.audioWorklet && typeof Blob !== 'undefined') {
         try {
@@ -504,7 +686,7 @@
           };
           const silentSink = ctx.createGain();
           silentSink.gain.value = 0;
-          micSource.connect(node);
+          dspOutput.connect(node);
           node.connect(silentSink);
           silentSink.connect(ctx.destination);
           captureNode = node;
@@ -539,15 +721,13 @@
         };
         const silentSink = ctx.createGain();
         silentSink.gain.value = 0;
-        micSource.connect(sp);
+        dspOutput.connect(sp);
         sp.connect(silentSink);
         silentSink.connect(ctx.destination);
         captureNode = sp;
       }
 
-      // Also wake RX playback AudioContext on the same gesture
       ensureRxPlaybackReady();
-
       isTalking = true;
       txStarting = false;
       sendVoiceState(true);
@@ -558,14 +738,7 @@
       const wasTalking = isTalking;
       isTalking = false;
       txStarting = false;
-      if (captureNode) {
-        try { captureNode.disconnect(); } catch (_) {}
-        captureNode = null;
-      }
-      if (micSource) {
-        try { micSource.disconnect(); } catch (_) {}
-        micSource = null;
-      }
+      teardownTxChain();
       if (micStream) {
         try { micStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
         micStream = null;
@@ -587,13 +760,26 @@
       }
 
       if (ctx.state === 'suspended') {
-        ctx.resume().catch(() => {});
+        ctx.resume().then(() => {
+          if (rxAudioCtx && rxAudioCtx.state === 'running' && rxNeedsTapToHear) {
+            rxNeedsTapToHear = false;
+            updateUiState();
+          }
+        }).catch(() => {});
       }
 
       if (!rxGainNode || rxGainNode.context !== ctx) {
         rxGainNode = ctx.createGain();
-        rxGainNode.gain.setValueAtTime(isRxMuted ? 0.0 : 1.0, ctx.currentTime);
-        rxGainNode.connect(ctx.destination);
+        rxGainNode.gain.setValueAtTime(isRxMuted ? 0.0 : (rxVolumePct / 100.0), ctx.currentTime);
+        // Clean safety limiter so 200% voice boost stays loud & clear without digital clipping
+        rxLimiter = ctx.createDynamicsCompressor();
+        rxLimiter.threshold.value = -3;
+        rxLimiter.knee.value = 6;
+        rxLimiter.ratio.value = 12;
+        rxLimiter.attack.value = 0.003;
+        rxLimiter.release.value = 0.08;
+        rxGainNode.connect(rxLimiter);
+        rxLimiter.connect(ctx.destination);
         rxWorkletNode = null;
         rxWorkletReady = false;
         rxWorkletLoading = false;
@@ -620,12 +806,14 @@
           rxWorkletReady = false;
         }
       }
+
+      rxNeedsTapToHear = ctx.state !== 'running';
       return ctx;
     }
 
     function markRemoteSpeaking(senderRole) {
       remoteSpeaking = true;
-      remoteSpeakLabel = senderRole === 1 || senderRole === 'host' ? 'HOST TALKING' : 'PEER TALKING';
+      remoteSpeakLabel = (senderRole === 1 || senderRole === 'host') ? 'HOST TALKING' : 'PEER TALKING';
       onDuck(true);
       updateUiState();
       if (remoteSilenceTimer) clearTimeout(remoteSilenceTimer);
@@ -634,7 +822,7 @@
         remoteSpeakLabel = '';
         onDuck(false);
         updateUiState();
-      }, 500);
+      }, 650);
     }
 
     function handleBinary(arrayBuffer) {
@@ -645,9 +833,9 @@
       const decoded = decodeVoicePacket(bytes);
       if (!decoded) return true;
 
+      const ctx = ensureRxPlaybackReady();
       markRemoteSpeaking(decoded.senderRole);
 
-      const ctx = ensureRxPlaybackReady();
       if (!ctx || ctx.state !== 'running' || isRxMuted) return true;
 
       if (rxWorkletReady && rxWorkletNode) {
@@ -676,6 +864,7 @@
     function handleState(data) {
       if (!data || data.type !== 'voice_state') return;
       if (data.active) {
+        ensureRxPlaybackReady();
         markRemoteSpeaking(data.sender);
       } else {
         if (remoteSilenceTimer) { clearTimeout(remoteSilenceTimer); remoteSilenceTimer = null; }
@@ -686,13 +875,11 @@
       }
     }
 
-    // UI event bindings
+    // Event bindings
     if (btnTalk) {
       btnTalk.addEventListener('click', (e) => {
-        if (pttMode) {
-          e.preventDefault();
-          return;
-        }
+        if (pttMode) { e.preventDefault(); return; }
+        ensureRxPlaybackReady();
         if (isTalking) stopTalking();
         else startTalking();
       });
@@ -701,6 +888,7 @@
         if (!pttMode) return;
         if (e.type === 'mousedown' && e.button !== 0) return;
         if (e.cancelable) e.preventDefault();
+        ensureRxPlaybackReady();
         startTalking();
       };
       const onHoldEnd = () => {
@@ -723,6 +911,28 @@
       });
     }
 
+    if (btnNc) {
+      btnNc.addEventListener('click', async () => {
+        ncEnabled = !ncEnabled;
+        try { localStorage.setItem(STORAGE_KEY_NC, ncEnabled ? '1' : '0'); } catch (_) {}
+        if (isTalking) {
+          stopTalking();
+          await startTalking();
+        } else {
+          updateUiState();
+        }
+      });
+    }
+
+    if (btnGate) {
+      btnGate.addEventListener('click', () => {
+        gateEnabled = !gateEnabled;
+        try { localStorage.setItem(STORAGE_KEY_GATE, gateEnabled ? '1' : '0'); } catch (_) {}
+        if (!gateEnabled) { gateOpen = true; gateGain = 1.0; }
+        updateUiState();
+      });
+    }
+
     if (btnMuteRx) {
       btnMuteRx.addEventListener('click', () => {
         isRxMuted = !isRxMuted;
@@ -731,7 +941,48 @@
       });
     }
 
+    if (volSlider) {
+      const onVol = () => {
+        const v = parseInt(volSlider.value, 10);
+        if (!isNaN(v)) {
+          rxVolumePct = Math.max(0, Math.min(200, v));
+          if (rxVolumePct > 0 && isRxMuted) isRxMuted = false;
+          try { localStorage.setItem(STORAGE_KEY_VOL, String(rxVolumePct)); } catch (_) {}
+          ensureRxPlaybackReady();
+          applyRxVolume();
+          if (btnMuteRx) {
+            btnMuteRx.classList.toggle('active', isRxMuted);
+            btnMuteRx.textContent = isRxMuted ? 'MUTED' : 'VOL';
+          }
+        }
+      };
+      volSlider.addEventListener('input', onVol);
+      volSlider.addEventListener('change', onVol);
+      volSlider.addEventListener('dblclick', () => {
+        rxVolumePct = 100;
+        isRxMuted = false;
+        try { localStorage.setItem(STORAGE_KEY_VOL, '100'); } catch (_) {}
+        applyRxVolume();
+        updateUiState();
+      });
+    }
+
+    if (statusPill) {
+      statusPill.style.cursor = 'pointer';
+      statusPill.addEventListener('click', () => {
+        ensureRxPlaybackReady();
+        updateUiState();
+      });
+    }
+
     if (inputSelect) {
+      // Auto-unlock full device list in browsers that hide mic names prior to first permission grant
+      inputSelect.addEventListener('mousedown', () => {
+        if (!micPermUnlocked) unlockMicPermissionsAndList();
+      });
+      inputSelect.addEventListener('focus', () => {
+        if (!micPermUnlocked) unlockMicPermissionsAndList();
+      });
       inputSelect.addEventListener('change', async () => {
         selectedDeviceId = inputSelect.value || '';
         try { localStorage.setItem(STORAGE_KEY_INPUT, selectedDeviceId); } catch (_) {}
@@ -745,7 +996,7 @@
     if (btnRefresh) {
       btnRefresh.addEventListener('click', () => {
         btnRefresh.classList.add('spinning');
-        refreshInputDevices().finally(() => {
+        unlockMicPermissionsAndList().finally(() => {
           setTimeout(() => btnRefresh.classList.remove('spinning'), 300);
         });
       });
@@ -758,11 +1009,11 @@
       });
     }
 
-    // Prime AudioContext on first user gesture so incoming voice plays immediately
     document.addEventListener('pointerdown', () => {
-      if (!rxAudioCtx || rxAudioCtx.state === 'suspended') {
-        ensureRxPlaybackReady();
-      }
+      ensureRxPlaybackReady();
+    }, { passive: true });
+    document.addEventListener('keydown', () => {
+      if (rxNeedsTapToHear) ensureRxPlaybackReady();
     }, { passive: true });
 
     refreshInputDevices();
@@ -774,7 +1025,16 @@
       startTalking,
       stopTalking,
       refreshInputDevices,
-      isTalking: () => isTalking
+      unlockMicPermissionsAndList,
+      isTalking: () => isTalking,
+      getStats: () => ({
+        ncEnabled,
+        gateEnabled,
+        rxVolumePct,
+        isRxMuted,
+        remoteSpeaking,
+        rxState: rxAudioCtx ? rxAudioCtx.state : 'none'
+      })
     };
   }
 

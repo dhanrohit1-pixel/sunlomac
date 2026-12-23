@@ -394,20 +394,12 @@
               </div>
               <div class="telemetry-block">
                 <span class="telem-label">LATENCY</span>
-                <span class="telem-val accent" id="nixieLatency">24</span><span class="telem-unit">ms</span>
+                <span class="telem-val accent telem-inline"><span id="nixieLatency">24</span><span class="telem-unit">ms</span></span>
               </div>
               <div class="telemetry-block">
                 <span class="telem-label">LISTENERS</span>
                 <span class="telem-val accent" id="nixieListeners">1</span>
               </div>
-            </div>
-          </div>
-
-          <!-- Live Broadcast Transmission Status Box -->
-          <div class="transmitter-status-card">
-            <div class="tx-status-header">
-              <span class="tx-pulse-dot"></span>
-              <span class="tx-status-desc">Audio playing in your DAW streams directly to connected client receivers.</span>
             </div>
           </div>
 
@@ -426,11 +418,11 @@
             </div>
           </div>
 
-          <!-- Studio Talkback / Voice Chat Section (Two-Way Voice Over Same Session Link) -->
+          <!-- Studio Talkback / Voice Chat Rack (Discord-Style NC + Smart Gate + Volume) -->
           <div class="talkback-section" id="talkbackSection">
             <div class="talkback-header-row">
-              <span class="share-title">VOICE CHAT / TALKBACK:</span>
-              <div class="voice-meter-track" title="Microphone Input Level">
+              <span class="share-title">VOICE CHAT</span>
+              <div class="voice-meter-track" title="Microphone Input Level (dims when gated)">
                 <div class="voice-meter-fill" id="voiceLevelFill"></div>
               </div>
               <span class="voice-status-pill" id="voiceStatusPill" title="Voice chat status">READY</span>
@@ -440,15 +432,21 @@
               <select class="voice-input-select" id="voiceInputSelect" title="Select microphone input for Talkback voice chat">
                 <option value="">System Default Mic</option>
               </select>
-              <button type="button" class="voice-refresh-btn" id="btnRefreshVoiceInputs" title="Refresh microphone input devices">&#x21bb;</button>
+              <button type="button" class="voice-refresh-btn" id="btnRefreshVoiceInputs" title="Unlock &amp; refresh all microphone inputs">&#x21bb;</button>
             </div>
             <div class="talkback-controls-row">
               <button type="button" class="voice-talk-btn" id="btnVoiceTalk" title="Talk live to connected listeners (LATCH toggles on/off, HOLD transmits while held)">
                 <span class="voice-talk-led" id="voiceTalkLed"></span>
                 <span class="voice-talk-text" id="voiceTalkText">TALK</span>
               </button>
+              <button type="button" class="voice-mini-btn dsp-nc active" id="btnVoiceNc" title="Noise Cancellation: browser NS + 85Hz rumble filter + vocal clarity + compressor">NC</button>
+              <button type="button" class="voice-mini-btn dsp-gate active" id="btnVoiceGate" title="Smart Voice Gate: mutes background hiss &amp; keyboard noise between words">GATE</button>
               <button type="button" class="voice-mini-btn" id="btnVoiceMode" title="Switch between Latch (click toggle) and Hold (push-to-talk)">LATCH</button>
-              <button type="button" class="voice-mini-btn rx-btn" id="btnVoiceMuteRx" title="Mute or unmute incoming listener voice chat">RX ON</button>
+            </div>
+            <div class="talkback-volume-row">
+              <button type="button" class="voice-vol-mute-btn" id="btnVoiceMuteRx" title="Mute or unmute incoming listener voice chat">VOL</button>
+              <input type="range" class="voice-volume-slider" id="voiceVolumeSlider" min="0" max="200" step="1" value="100" title="Voice chat speaker volume (0%–200%, double-click to reset to 100%)" />
+              <span class="voice-volume-val" id="voiceVolumeVal">100%</span>
             </div>
           </div>
 
