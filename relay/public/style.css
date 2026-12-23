@@ -1,0 +1,2593 @@
+/* ==========================================================================
+   SUN LO (Model ST-1 / RX-1) - Studio Vintage Hardware Console Stylesheet
+   Edge-to-Edge Lossless Mastering Broadcaster & Client Receiver
+   
+   Visual Design:
+     - 100% Full-Bleed Studio Chassis (Zero Black Borders, Waves/UAD plugin sizing)
+     - Reflective Brushed Aluminum Faceplate with Etched Horizontal Grid Lines
+     - Physics-Accurate Stationary Overhead Studio Lighting on all Knobs
+     - Precision Tactile Push Buttons with Illuminated LEDs
+     - Tungsten Backlit Calibrated Dual Ballistic Analog VU Meter
+     - Instant Zero-Lag Stream Quality Presets Matrix
+     - High-Contrast OLED DAW Session Telemetry
+     - Complete Android Receiver & Mobile Responsiveness
+   ========================================================================== */
+
+:root {
+  --bg-dark: #121418;
+  --chassis-rim: #242831;
+  --top-bar-bg: #15171c;
+  
+  --metal-base: #cfd4dc;
+  --metal-highlight: #f1f4f8;
+  --metal-shadow: #8d95a3;
+  --metal-border: #9ca4b3;
+  
+  --text-dark: #181d26;
+  --text-muted: #526074;
+  --text-light: #f8fafc;
+  
+  --knob-blue: #0284c7;
+  --knob-blue-glow: #38bdf8;
+  --knob-gold: #f59e0b;
+  --knob-gold-glow: #fbbf24;
+  --knob-red: #ef4444;
+  --knob-red-glow: #f87171;
+  --knob-dark: #334155;
+  
+  --led-green: #22c55e;
+  --led-cyan: #06b6d4;
+  --led-red: #ef4444;
+  --led-gold: #f59e0b;
+  
+  --oled-bg: #090a0d;
+  --oled-border: #1e222b;
+}
+
+* {
+  box-sizing: border-box;
+  margin: 0;
+  padding: 0;
+  user-select: none;
+  -webkit-user-select: none;
+}
+
+/* --------------------------------------------------------------------------
+   1. Display Modes: Plugin Host Full-Bleed vs. Studio Web Unit
+   -------------------------------------------------------------------------- */
+html, body {
+  width: 100%;
+  height: 100%;
+  margin: 0;
+  padding: 0;
+  font-family: 'Barlow Semi Condensed', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+  color: var(--text-dark);
+}
+
+/* 1A. Standalone App & VST3 Plugin Host Mode (Full-Bleed, Waves Audio Zero-Border Sizing) */
+html.plugin-host, body.plugin-host {
+  width: 100%;
+  height: 100%;
+  overflow: hidden;
+  background: #121417;
+  display: block;
+  padding: 0;
+  margin: 0;
+}
+
+body.plugin-host .console-chassis {
+  width: 100%;
+  height: 100%;
+  max-width: 100%;
+  max-height: 100%;
+  border-radius: 0;
+  border: none;
+  box-shadow: none;
+  margin: 0;
+}
+
+/* 1B. Web Browser Streamer View (Hardware Rack Unit Centered on Studio Desk) */
+body:not(.plugin-host) {
+  min-height: 100vh;
+  height: 100%;
+  overflow-x: hidden;
+  overflow-y: auto;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: radial-gradient(circle at 50% 40%, #1e222a 0%, #0c0e12 100%);
+  padding: 16px;
+  box-sizing: border-box;
+}
+
+body:not(.plugin-host) .console-chassis {
+  width: 100%;
+  max-width: 1140px;
+  height: 640px;
+  max-height: calc(100vh - 32px);
+  margin: auto;
+  border-radius: 10px;
+  border: 1.5px solid #2e3442;
+  box-shadow: 
+    0 24px 60px rgba(0, 0, 0, 0.85),
+    0 4px 12px rgba(0, 0, 0, 0.6),
+    0 0 0 1px rgba(255, 255, 255, 0.08),
+    inset 0 1px 1px rgba(255, 255, 255, 0.15);
+}
+
+/* Dragging cursor lock */
+body.knob-dragging, body.knob-dragging * {
+  cursor: ns-resize !important;
+  user-select: none !important;
+}
+
+/* --------------------------------------------------------------------------
+   2. Main Console Chassis Base Architecture
+   -------------------------------------------------------------------------- */
+.console-chassis {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background: #121417;
+  overflow: hidden;
+}
+
+/* Eliminate any ambient overlay that creates letterboxing */
+.ambient-vignette, .rack-ear {
+  display: none !important;
+}
+
+/* Main Enclosure Body */
+.chassis-faceplate {
+  flex: 1;
+  width: 100%;
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+  background-color: #17191e;
+  background-image: 
+    repeating-linear-gradient(180deg, rgba(255,255,255,0.025) 0px, rgba(255,255,255,0.025) 1px, transparent 1px, transparent 8px),
+    linear-gradient(180deg, rgba(255,255,255,0.06) 0%, rgba(0,0,0,0.3) 100%),
+    url('brushed_metal.jpg');
+  background-size: auto, auto, cover;
+  background-position: center;
+  overflow: hidden;
+}
+
+/* --------------------------------------------------------------------------
+   3. Top Navigation & Presets Bar
+   -------------------------------------------------------------------------- */
+.console-top-bar {
+  background: linear-gradient(180deg, #1f2229 0%, #131418 100%);
+  border-bottom: 1.5px solid #282c35;
+  padding: 7px 14px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-shrink: 0;
+  box-shadow: 0 2px 8px rgba(0,0,0,0.45);
+}
+
+.top-bar-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+/* Vintage Studio 'ON AIR' Style Incandescent Light Box ("SESSION LIVE") */
+.session-live-lightbox {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background: #0b0d10;
+  border-radius: 4px;
+  border: 1.5px solid #232731;
+  box-shadow: 
+    0 2px 8px rgba(0, 0, 0, 0.7),
+    inset 0 1px 2px rgba(0, 0, 0, 0.9);
+}
+
+.session-box-frame {
+  padding: 2px 4px;
+  background: linear-gradient(180deg, #181b22 0%, #0d0f13 100%);
+  border: 1px solid #161920;
+  border-radius: 3px;
+  box-shadow: inset 0 1px 1px rgba(255, 255, 255, 0.08);
+}
+
+.session-box-lens {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 4px 15px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #241d14 0%, #15110b 100%);
+  border: 1.2px solid #382c1b;
+  box-shadow: 
+    inset 0 2px 4px rgba(0, 0, 0, 0.8),
+    0 1px 2px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  /* Thermal filament smooth fade out decay when session ends */
+  transition: 
+    background 1.6s cubic-bezier(0.25, 1, 0.5, 1),
+    box-shadow 1.8s cubic-bezier(0.25, 1, 0.5, 1),
+    border-color 1.5s ease-out;
+}
+
+.session-box-lens .session-light-text {
+  font-family: 'Barlow Condensed', -apple-system, sans-serif;
+  font-size: 17px;
+  font-weight: 900;
+  letter-spacing: 0.16em;
+  color: #4a3a27;
+  text-transform: uppercase;
+  /* Smooth transition for incandescent filament */
+  transition: color 1.2s ease-out, text-shadow 1.5s ease-out;
+}
+
+/* ACTIVE / WARMED UP STATE (Tungsten Incandescent Bulb Lit when Hearing Audio) */
+.session-box-lens.live-active {
+  background: radial-gradient(ellipse at 50% 50%, #fffde6 0%, #fef08a 30%, #f59e0b 68%, #b45309 100%);
+  border-color: #fbbf24;
+  box-shadow: 
+    0 0 24px rgba(245, 158, 11, 0.85),
+    0 0 45px rgba(245, 158, 11, 0.45),
+    inset 0 0 14px rgba(254, 240, 138, 0.95),
+    inset 0 1px 2px rgba(255, 255, 255, 0.9);
+  /* Gentle, realistic filament heating attack */
+  transition: 
+    background 0.35s ease-out,
+    box-shadow 0.4s ease-out,
+    border-color 0.35s ease-out;
+}
+
+.session-box-lens.live-active .session-light-text {
+  color: #1a0f02;
+  text-shadow: 
+    0 0 2px rgba(255, 255, 255, 0.6),
+    0 1px 2px rgba(0, 0, 0, 0.5);
+  transition: color 0.25s ease-out, text-shadow 0.3s ease-out;
+}
+
+/* Center Presets Strip & Stream Scaling */
+.top-bar-center {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.console-nameplate-badge {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  background: #101217;
+  border: 1px solid #282d38;
+  border-radius: 4px;
+  padding: 4px 12px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.6);
+}
+.nameplate-brand {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 15px;
+  font-weight: 900;
+  color: #fbbf24;
+  letter-spacing: 0.12em;
+}
+.nameplate-dot {
+  color: #64748b;
+  font-size: 11px;
+}
+.nameplate-model {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 13.5px;
+  font-weight: 700;
+  color: #94a3b8;
+  letter-spacing: 0.08em;
+}
+
+/* Standalone (.exe) Windows Native Output Selector Bar */
+.win-audio-bar {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  background: linear-gradient(180deg, #101218 0%, #090a0e 100%);
+  border: 1px solid #2b313d;
+  border-radius: 5px;
+  padding: 3px 8px;
+  max-width: 470px;
+  min-width: 0;
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.7), 0 1px 0 rgba(255, 255, 255, 0.04);
+}
+.win-audio-label {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 12px;
+  font-weight: 800;
+  color: #fbbf24;
+  letter-spacing: 0.09em;
+  white-space: nowrap;
+}
+.win-output-select {
+  appearance: auto;
+  background: #171b22;
+  color: #e2e8f0;
+  border: 1px solid #333b49;
+  border-radius: 3px;
+  padding: 3px 6px;
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 11.5px;
+  font-weight: 600;
+  max-width: 270px;
+  min-width: 165px;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  outline: none;
+}
+.win-output-select:hover,
+.win-output-select:focus {
+  border-color: #fbbf24;
+}
+.win-refresh-btn {
+  background: #1a1f28;
+  color: #cbd5e1;
+  border: 1px solid #333b49;
+  border-radius: 3px;
+  width: 24px;
+  height: 24px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 13px;
+  line-height: 1;
+  cursor: pointer;
+  transition: border-color 0.15s, color 0.15s, transform 0.25s;
+}
+.win-refresh-btn:hover {
+  border-color: #fbbf24;
+  color: #fbbf24;
+}
+.win-refresh-btn.spinning {
+  transform: rotate(180deg);
+}
+.win-capture-badge {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: #94a3b8;
+  background: #141820;
+  border: 1px solid #2b3240;
+  border-radius: 3px;
+  padding: 2px 6px;
+  white-space: nowrap;
+}
+.win-capture-badge.live {
+  color: #4ade80;
+  border-color: rgba(74, 222, 128, 0.45);
+  background: rgba(22, 101, 52, 0.28);
+  text-shadow: 0 0 6px rgba(74, 222, 128, 0.35);
+}
+.win-capture-badge.err {
+  color: #f87171;
+  border-color: rgba(248, 113, 113, 0.45);
+  background: rgba(127, 29, 29, 0.28);
+}
+
+.stream-scaling-bar {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #101217;
+  border: 1px solid #282d38;
+  border-radius: 5px;
+  padding: 3px 8px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.6);
+}
+.scale-label {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 12px;
+  font-weight: 800;
+  color: #94a3b8;
+  letter-spacing: 0.08em;
+  margin-right: 2px;
+}
+.scale-step-btn {
+  background: #1c1f26;
+  border: 1px solid #333844;
+  color: #f1f5f9;
+  width: 24px;
+  height: 24px;
+  border-radius: 3px;
+  font-family: monospace;
+  font-size: 14px;
+  font-weight: 900;
+  cursor: pointer;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  transition: all 0.15s ease;
+}
+.scale-step-btn:hover {
+  background: #2a313d;
+  color: #38bdf8;
+  border-color: #0284c7;
+}
+.scale-step-btn:active {
+  transform: translateY(1px);
+}
+.scale-step-btn.reset-btn {
+  width: auto;
+  padding: 0 7px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: #fbbf24;
+}
+.scale-readout {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 14px;
+  font-weight: 700;
+  color: #38bdf8;
+  min-width: 44px;
+  text-align: center;
+}
+
+.console-scale-indicator {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.10em;
+  color: #64748b;
+  background: #181a20;
+  border: 1px solid #282d36;
+  border-radius: 3px;
+  padding: 2px 7px;
+  margin-left: 10px;
+  user-select: none;
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.vu-num.bold {
+  font-weight: 900 !important;
+  font-size: 13.5px !important;
+  font-family: 'Barlow Condensed', sans-serif !important;
+  letter-spacing: 0.02em;
+}
+
+.top-icon-btn {
+  background: #1b1d24;
+  border: 1px solid #2f3440;
+  color: #cbd5e1;
+  width: 25px;
+  height: 25px;
+  border-radius: 4px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 16px;
+  cursor: pointer;
+  transition: all 0.1s;
+}
+
+.top-icon-btn:hover {
+  background: #2a303c;
+  color: #ffffff;
+  border-color: #475569;
+}
+
+.preset-display-pill {
+  background: #0d0e12;
+  border: 1px solid #2a2e38;
+  border-radius: 4px;
+  padding: 4px 10px;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.6);
+}
+
+.preset-arrow {
+  background: none;
+  border: none;
+  color: #64748b;
+  font-size: 12px;
+  cursor: pointer;
+  padding: 2px 5px;
+}
+.preset-arrow:hover { color: #38bdf8; }
+
+.preset-name {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 15px;
+  font-weight: 700;
+  color: #f59e0b;
+  letter-spacing: 0.08em;
+  min-width: 170px;
+  text-align: center;
+}
+
+.ab-group {
+  display: flex;
+  background: #121419;
+  border: 1px solid #282d38;
+  border-radius: 4px;
+  overflow: hidden;
+}
+
+.ab-btn {
+  background: transparent;
+  border: none;
+  color: #94a3b8;
+  font-size: 14.5px;
+  font-weight: 700;
+  padding: 4px 10px;
+  cursor: pointer;
+}
+.ab-btn.active {
+  background: #334155;
+  color: #f8fafc;
+}
+
+.top-bar-right {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.live-status-pill {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  background: #0f1013;
+  padding: 3px 8px;
+  border-radius: 4px;
+  border: 1px solid #2d3038;
+}
+
+.rack-status-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #f59e0b;
+  box-shadow: 0 0 6px #f59e0b;
+  animation: pulse-dot 2s infinite ease-in-out;
+}
+.rack-status-dot.live {
+  background: #22c55e;
+  box-shadow: 0 0 6px #22c55e;
+}
+@keyframes pulse-dot {
+  0%, 100% { opacity: 0.8; }
+  50% { opacity: 1; transform: scale(1.1); }
+}
+
+.status-badge {
+  font-size: 13.5px;
+  font-weight: 800;
+  color: #f59e0b;
+  letter-spacing: 0.06em;
+  font-family: 'Barlow Condensed', sans-serif;
+}
+.status-badge.live { color: #22c55e; }
+
+.sample-rate-tag {
+  font-size: 13.5px;
+  font-family: 'Share Tech Mono', monospace;
+  color: #718096;
+}
+
+/* Mobile Section Navigation (hidden on desktop) */
+.mobile-section-nav {
+  display: none;
+}
+
+/* --------------------------------------------------------------------------
+   4. Three Modular Brushed Metallic Hardware Bays
+   -------------------------------------------------------------------------- */
+.console-modules-container {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1.05fr 1.15fr 1.15fr;
+  gap: 8px;
+  padding: 8px 10px;
+  background: #121317;
+  overflow: hidden;
+}
+
+/* Brushed Metal Faceplate styling matching reference image */
+.console-module.module-brushed-metal {
+  position: relative;
+  background-color: #d1d5dc;
+  background-image: 
+    repeating-linear-gradient(180deg, rgba(255,255,255,0.07) 0px, rgba(255,255,255,0.07) 1px, transparent 1px, transparent 10px),
+    linear-gradient(180deg, rgba(255,255,255,0.32) 0%, rgba(255,255,255,0.12) 20%, rgba(0,0,0,0.04) 75%, rgba(0,0,0,0.22) 100%),
+    linear-gradient(90deg, rgba(255,255,255,0) 0%, rgba(255,255,255,0.14) 28%, rgba(255,255,255,0.26) 45%, rgba(255,255,255,0.1) 62%, rgba(255,255,255,0) 100%),
+    url('brushed_metal.jpg');
+  background-size: auto, auto, auto, cover;
+  background-position: center;
+  border: 1.5px solid #a3aab6;
+  border-radius: 6px;
+  padding: 8px 12px 10px 12px;
+  box-shadow: 
+    inset 0 1.5px 0.5px rgba(255,255,255,0.95),
+    inset 0 -1.5px 1px rgba(0,0,0,0.45),
+    0 4px 14px rgba(0,0,0,0.4);
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  overflow: hidden;
+}
+
+/* Realistic Brushed Hardware Screws */
+.panel-screw {
+  position: absolute;
+  width: 6.5px;
+  height: 6.5px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #888 20%, #444 80%);
+  border: 1px solid #2d3036;
+  box-shadow: inset 0 1px 1px #ccc, 0 1px 2px rgba(0,0,0,0.4);
+  pointer-events: none;
+}
+.panel-screw::before {
+  content: '';
+  position: absolute;
+  top: 2.5px;
+  left: 1px;
+  width: 4.5px;
+  height: 1px;
+  background: #1a1a1a;
+}
+.panel-screw.top-left { top: 5px; left: 5px; }
+.panel-screw.top-right { top: 5px; right: 5px; }
+.panel-screw.bottom-left { bottom: 5px; left: 5px; }
+.panel-screw.bottom-right { bottom: 5px; right: 5px; }
+
+/* Module Headings */
+.module-title-header {
+  text-align: center;
+  margin-bottom: 6px;
+  border-bottom: 1.5px solid rgba(0,0,0,0.1);
+  padding-bottom: 3px;
+}
+
+.module-heading {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-weight: 800;
+  font-size: 17.5px;
+  letter-spacing: 0.18em;
+  color: #171c26;
+  text-shadow: 0 1px 0 rgba(255,255,255,0.9);
+  text-transform: uppercase;
+}
+
+/* Hand-Etched Industrial Metal Stamp Badge (Deep Chiseled Physical Depth) */
+.hand-etched-stamp-plate {
+  margin: 1px 4px 8px 4px;
+  padding: 5px 8px;
+  background: linear-gradient(180deg, #b8bec8 0%, #cfd5df 40%, #b4bac5 100%);
+  border: 1.5px solid #7c8492;
+  border-radius: 4px;
+  box-shadow: 
+    inset 0 2px 4px rgba(0, 0, 0, 0.4),
+    inset 0 -1px 2px rgba(255, 255, 255, 0.8),
+    0 1px 2px rgba(255, 255, 255, 0.6);
+  position: relative;
+  text-align: center;
+}
+
+.stamp-inner-recess {
+  position: relative;
+  padding: 4px 6px;
+  border: 1px dashed rgba(60, 68, 80, 0.35);
+  border-radius: 2px;
+}
+
+.stamp-brand-title {
+  font-family: 'Michroma', sans-serif;
+  font-size: 29px;
+  font-weight: 900;
+  letter-spacing: 0.18em;
+  color: #242932;
+  text-transform: uppercase;
+  line-height: 1.1;
+  /* Physical Hand-Chiseled Stamped Metal Depth */
+  text-shadow: 
+    0 1.5px 1px rgba(255, 255, 255, 0.95),   /* lower specular bevel ridge */
+    0 -1.5px 2px rgba(0, 0, 0, 0.85),        /* upper deep chisel cut */
+    -1px 0 1.5px rgba(0, 0, 0, 0.45),       /* left micro-shadow */
+    1px 0 1px rgba(255, 255, 255, 0.7);     /* right reflection */
+}
+
+.stamp-model-tag {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 2px;
+}
+
+.stamp-rule {
+  flex: 1;
+  height: 1px;
+  background: linear-gradient(90deg, transparent, rgba(50, 56, 68, 0.6), transparent);
+  box-shadow: 0 1px 0 rgba(255, 255, 255, 0.7);
+}
+
+.stamp-model-text {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: 0.22em;
+  color: #2c323e;
+  text-transform: uppercase;
+  text-shadow: 
+    0 1px 1px rgba(255, 255, 255, 0.9),
+    0 -1px 1px rgba(0, 0, 0, 0.75);
+}
+
+.stamp-subtitle {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 12px;
+  font-weight: 700;
+  letter-spacing: 0.22em;
+  color: #556072;
+  text-transform: uppercase;
+  margin-top: 1px;
+  text-shadow: 0 1px 0 rgba(255, 255, 255, 0.6);
+}
+
+.stamp-screw {
+  position: absolute;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #8f97a5 30%, #4b5260 100%);
+  box-shadow: 
+    inset 0 1px 1px rgba(255, 255, 255, 0.6),
+    0 1px 2px rgba(0, 0, 0, 0.5);
+}
+.stamp-screw.top-left { top: 2px; left: 2px; }
+.stamp-screw.top-right { top: 2px; right: 2px; }
+.stamp-screw.bottom-left { bottom: 2px; left: 2px; }
+.stamp-screw.bottom-right { bottom: 2px; right: 2px; }
+
+/* --------------------------------------------------------------------------
+   5. Photorealistic Scalloped Fluted Knobs (Matching Neve Console Reference)
+   - Zero White Outlines
+   - Stationary Overhead Studio Drop Shadow & Specular
+   - Rotating Indicating Notch Notch
+   -------------------------------------------------------------------------- */
+.knob-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 6px;
+}
+.knob-row.upper-row { margin-bottom: 8px; }
+.knob-row.two-knob-row {
+  display: flex;
+  justify-content: space-around;
+  align-items: center;
+  margin-bottom: 12px;
+}
+.two-knob-row .knob-cell {
+  width: 46%;
+}
+
+.knob-cell {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 32%;
+}
+
+.knob-caption-top {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-weight: 800;
+  font-size: 15px;
+  letter-spacing: 0.12em;
+  color: #18202d;
+  margin-bottom: 2px;
+  text-shadow: 0 1px 0 rgba(255,255,255,0.85);
+  text-transform: uppercase;
+}
+.knob-caption-top.bold {
+  font-weight: 900;
+  font-size: 17px;
+  letter-spacing: 0.14em;
+  color: #0f172a;
+}
+
+/* Enlarge Dial Frame for bigger ticks */
+.knob-dial-frame {
+  position: relative;
+  width: 76px;
+  height: 76px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.radial-ticks-svg {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  pointer-events: none;
+}
+
+.tick-label {
+  fill: #18202d;
+  font-size: 11.5px;
+  font-weight: 800;
+  font-family: 'Barlow Condensed', sans-serif;
+  letter-spacing: 0.04em;
+  text-anchor: middle;
+}
+
+/* Stationary Base (NO WHITE OUTLINES) */
+.knob-static-base.fluted-base {
+  position: relative;
+  width: 58px;
+  height: 58px;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  /* Soft natural ambient shadow without white border ring */
+  box-shadow: 0 8px 18px rgba(0, 0, 0, 0.55);
+  border: none !important;
+  background: transparent;
+  flex-shrink: 0;
+}
+
+.knob-static-base.fluted-base.compact {
+  width: 44px;
+  height: 44px;
+  box-shadow: 0 6px 14px rgba(0, 0, 0, 0.48);
+}
+
+.knob-static-base.fluted-base.master {
+  width: 74px;
+  height: 74px;
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.65);
+}
+
+/* The Fluted Knob Rotor */
+.vintage-fluted-knob {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  border-radius: 50%;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  touch-action: none;
+  user-select: none;
+  cursor: ns-resize;
+  border: none !important;
+  outline: none !important;
+  transform-origin: center center;
+  will-change: transform;
+}
+
+/* 12-Flute Scalloped Outer Skirt (Pure SVG Math Clip-Path, Zero White Border) */
+.fluted-skirt-ring {
+  position: absolute;
+  inset: 0;
+  clip-path: url(#scallop12Flutes);
+  -webkit-clip-path: url(#scallop12Flutes);
+  background: radial-gradient(circle at 35% 28%, #484c56 0%, #2b2e35 40%, #16181c 85%, #0d0e11 100%);
+  filter: drop-shadow(0 6px 8px rgba(0,0,0,0.7));
+  border: none;
+  pointer-events: none !important;
+}
+
+/* Sunken Concentric Inner Dish */
+.fluted-inner-dish {
+  position: absolute;
+  width: 64%;
+  height: 64%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 40% 35%, rgba(255,255,255,0.15) 0%, rgba(0,0,0,0.6) 100%);
+  box-shadow: inset 0 2px 4px rgba(0,0,0,0.85);
+  border: none;
+  pointer-events: none !important;
+}
+
+/* Center Cap */
+.fluted-center-cap {
+  position: absolute;
+  width: 32%;
+  height: 32%;
+  border-radius: 50%;
+  background: radial-gradient(circle at 35% 30%, rgba(255,255,255,0.2) 0%, rgba(0,0,0,0.75) 100%);
+  box-shadow: 0 1px 3px rgba(0,0,0,0.7);
+  border: none;
+  pointer-events: none !important;
+}
+
+/* Color Palettes from Reference Image */
+/* 1. Neve Vintage Red (MIC Gain, Air Tone, Master Broadcast Level) */
+.knob-fluted-red .fluted-skirt-ring,
+.master-fluted-red .fluted-skirt-ring {
+  background: radial-gradient(circle at 35% 28%, #e05450 0%, #b83431 40%, #761a18 85%, #460c0b 100%);
+}
+.knob-fluted-red .fluted-inner-dish,
+.master-fluted-red .fluted-inner-dish {
+  background: radial-gradient(circle at 40% 35%, #9e2b29 0%, #5a1413 100%);
+}
+.knob-fluted-red .fluted-center-cap,
+.master-fluted-red .fluted-center-cap {
+  background: radial-gradient(circle at 35% 30%, #c43835 0%, #631412 100%);
+}
+
+/* 2. Neve Vintage Blue (Trim, Low Cut) */
+.knob-fluted-blue .fluted-skirt-ring {
+  background: radial-gradient(circle at 35% 28%, #4f7e9e 0%, #345c7b 40%, #1c3952 85%, #0f2233 100%);
+}
+.knob-fluted-blue .fluted-inner-dish {
+  background: radial-gradient(circle at 40% 35%, #2a4d6b 0%, #152b3e 100%);
+}
+.knob-fluted-blue .fluted-center-cap {
+  background: radial-gradient(circle at 35% 30%, #3e6a8e 0%, #152c40 100%);
+}
+
+/* 3. RAF Vintage Silver / Gray (Buffer, EQ) */
+.knob-fluted-silver .fluted-skirt-ring {
+  background: radial-gradient(circle at 35% 28%, #e2e7ef 0%, #b2bac7 40%, #747d8c 85%, #4b525e 100%);
+}
+.knob-fluted-silver .fluted-inner-dish {
+  background: radial-gradient(circle at 40% 35%, #98a2b0 0%, #5d6573 100%);
+}
+.knob-fluted-silver .fluted-center-cap {
+  background: radial-gradient(circle at 35% 30%, #bdc5d1 0%, #68717f 100%);
+}
+
+/* 4. Milled Bakelite Charcoal (Balance, Send Trim, Output Trim) */
+.knob-fluted-dark .fluted-skirt-ring {
+  background: radial-gradient(circle at 35% 28%, #484c56 0%, #2b2e35 40%, #16181c 85%, #0d0e11 100%);
+}
+.knob-fluted-dark .fluted-inner-dish {
+  background: radial-gradient(circle at 40% 35%, #24272d 0%, #111316 100%);
+}
+.knob-fluted-dark .fluted-center-cap {
+  background: radial-gradient(circle at 35% 30%, #363a43 0%, #141619 100%);
+}
+
+/* Rotating White / Cream Indicator Line Notch */
+.knob-pointer-line,
+.red-pointer-line {
+  position: absolute;
+  inset: 0;
+  border-radius: 50%;
+  pointer-events: none;
+  transform-origin: center center;
+  transition: transform 0.03s linear;
+}
+
+.knob-pointer-line::before,
+.red-pointer-line::before {
+  content: '';
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 2.8px;
+  height: 44%;
+  background: #ffffff;
+  border-radius: 1.5px;
+  box-shadow: 0 0 2px rgba(255,255,255,0.95), 0 1px 3px rgba(0,0,0,0.85);
+}
+
+.knob-fluted-silver .knob-pointer-line::before {
+  background: #181c24;
+  box-shadow: 0 0 1px rgba(0,0,0,0.9);
+}
+
+.knob-value-readout {
+  margin-top: 3px;
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 15.5px;
+  font-weight: 700;
+  color: #1a2230;
+  text-shadow: 0 1px 0 rgba(255,255,255,0.85);
+}
+.knob-value-readout.bold {
+  font-size: 18px;
+  color: #0f172a;
+}
+
+/* Master Prominent Red Rotary Knob Cell */
+.master-center-cell {
+  width: 44%;
+}
+
+.red-pointer-line::before {
+  content: '';
+  position: absolute;
+  top: 3px;
+  left: 50%;
+  transform: translateX(-50%);
+  width: 2.8px;
+  height: 42%;
+  background: #ffffff;
+  border-radius: 1.5px;
+  box-shadow: 0 0 3px rgba(255,255,255,0.95), 0 1px 3px rgba(0,0,0,0.8);
+}
+
+.silver-center-gem {
+  position: absolute;
+  width: 13px;
+  height: 13px;
+  border-radius: 50%;
+  background: radial-gradient(circle, #f8fafc 20%, #94a3b8 80%);
+  box-shadow: inset 0 1px 1px #fff, 0 1px 3px rgba(0,0,0,0.6);
+  border: 1px solid #64748b;
+  z-index: 2;
+  pointer-events: none;
+}
+
+/* --------------------------------------------------------------------------
+   6. Tactile Push Buttons Strip (Neve Console Style)
+   -------------------------------------------------------------------------- */
+.button-strip-bottom {
+  display: flex;
+  justify-content: space-between;
+  gap: 4px;
+  margin-top: 6px;
+}
+
+.tactile-btn {
+  flex: 1;
+  background: linear-gradient(180deg, #2d313a 0%, #1a1c22 100%);
+  border: 1.5px solid #14161b;
+  border-radius: 4px;
+  padding: 5px 2px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 3px;
+  cursor: pointer;
+  box-shadow: 
+    0 2px 4px rgba(0,0,0,0.35),
+    inset 0 1px 0 rgba(255,255,255,0.2);
+  transition: all 0.1s;
+}
+
+.tactile-btn:hover {
+  background: linear-gradient(180deg, #373c47 0%, #22252e 100%);
+}
+
+.tactile-btn:active {
+  transform: translateY(1px);
+  box-shadow: inset 0 2px 4px rgba(0,0,0,0.6);
+}
+
+.tactile-btn .btn-led {
+  width: 5.5px;
+  height: 5.5px;
+  border-radius: 50%;
+  background: #475569;
+  border: 1px solid #1e293b;
+  box-shadow: inset 0 1px 2px #000;
+}
+
+.tactile-btn.active .btn-led {
+  background: var(--led-cyan);
+  box-shadow: 0 0 7px var(--led-cyan);
+}
+
+.tactile-btn.active .btn-led.red, .tactile-btn.mute-btn.active .btn-led {
+  background: var(--led-red);
+  box-shadow: 0 0 7px var(--led-red);
+}
+
+.tactile-btn.default-snap-btn .btn-led.gold {
+  background: var(--led-gold);
+}
+
+.tactile-btn.default-snap-btn:active .btn-led.gold {
+  box-shadow: 0 0 9px var(--led-gold);
+}
+
+.tactile-btn .btn-label {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #cbd5e1;
+  text-transform: uppercase;
+}
+
+.tactile-btn.active .btn-label {
+  color: #ffffff;
+}
+
+/* --------------------------------------------------------------------------
+   7. Vintage Analog VU Meter (Module 2 Center)
+   -------------------------------------------------------------------------- */
+.vu-meter-enclosure {
+  margin-bottom: 6px;
+}
+
+.meter-bezel-frame {
+  background: #181a1f;
+  border: 2px solid #282b33;
+  border-radius: 6px;
+  padding: 3px;
+  box-shadow: 
+    inset 0 2px 5px rgba(0,0,0,0.8),
+    0 3px 8px rgba(0,0,0,0.4);
+}
+
+.meter-face-tungsten {
+  background: #faeed1;
+  border-radius: 4px;
+  overflow: hidden;
+  position: relative;
+  box-shadow: inset 0 0 15px rgba(180, 140, 80, 0.4);
+}
+
+.vu-scale-svg {
+  display: block;
+  width: 100%;
+  height: auto;
+}
+
+.vu-num {
+  font-family: 'Barlow Semi Condensed', sans-serif;
+  font-size: 15.5px;
+  font-weight: 800;
+  fill: #1e2025;
+}
+.vu-num.red { fill: #dc2626; }
+
+.vu-sub {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 12.5px;
+  font-weight: 700;
+  fill: #4b5563;
+}
+.vu-sub.red { fill: #dc2626; }
+
+.vu-brand {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 12.5px;
+  font-weight: 900;
+  fill: #222630;
+  text-anchor: middle;
+  letter-spacing: 0.12em;
+}
+
+.vu-sub-brand {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 10px;
+  font-weight: 700;
+  fill: #555e6d;
+  text-anchor: middle;
+  letter-spacing: 0.14em;
+}
+
+/* --------------------------------------------------------------------------
+   8. Quality Presets Matrix (Instant Zero-Lag Switching)
+   -------------------------------------------------------------------------- */
+.preset-matrix-container {
+  background: #14171d;
+  border: 1px solid #282d38;
+  border-radius: 5px;
+  padding: 5px 8px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.5);
+  margin-bottom: 6px;
+}
+
+.matrix-title-bar {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin-bottom: 5px;
+  border-bottom: 1px solid #20242e;
+  padding-bottom: 3px;
+}
+
+.matrix-title {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 13.5px;
+  font-weight: 800;
+  letter-spacing: 0.14em;
+  color: #94a3b8;
+  text-transform: uppercase;
+}
+
+.matrix-subtitle {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 11px;
+  color: #38bdf8;
+}
+
+.stream-presets-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 6px;
+}
+
+.preset-tile-btn {
+  background: linear-gradient(180deg, #222630 0%, #161820 100%);
+  border: 1px solid #2f3542;
+  border-radius: 4px;
+  padding: 6px 4px;
+  cursor: pointer;
+  text-align: center;
+  transition: all 0.12s ease;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.3);
+}
+
+.preset-tile-btn:hover {
+  background: linear-gradient(180deg, #2c3240 0%, #1e212b 100%);
+  border-color: #475569;
+}
+
+.preset-tile-btn.active {
+  background: linear-gradient(180deg, #1e293b 0%, #0f172a 100%);
+  border-color: #38bdf8;
+  box-shadow: 0 0 8px rgba(56, 189, 248, 0.4);
+}
+
+.preset-tile-inner {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 2px;
+}
+
+.preset-tile-name {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  color: #f1f5f9;
+}
+
+.preset-tile-btn.active .preset-tile-name {
+  color: #38bdf8;
+}
+
+.preset-tile-badge {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #64748b;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+}
+
+.preset-tile-btn.active .preset-tile-badge {
+  color: #93c5fd;
+  text-shadow: 0 0 4px rgba(56, 189, 248, 0.4);
+}
+
+.preset-tile-desc {
+  font-size: 11px;
+  font-family: 'Share Tech Mono', monospace;
+  color: #64748b;
+  letter-spacing: 0.04em;
+}
+
+.preset-tile-btn.active .preset-tile-desc {
+  color: #93c5fd;
+}
+
+.preset-led {
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: #334155;
+  margin-bottom: 2px;
+}
+.preset-tile-btn.active .preset-led {
+  background: #38bdf8;
+  box-shadow: 0 0 6px #38bdf8;
+}
+
+/* Center Bottom Controls */
+.center-bottom-controls {
+  display: flex;
+  justify-content: space-around;
+  align-items: center;
+  margin-top: 4px;
+}
+
+.center-bottom-controls.solo-master-control {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin-top: 8px;
+  width: 100%;
+}
+.solo-master-control .master-center-cell {
+  width: auto;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+
+.link-switch-btn {
+  margin-top: 3px;
+  background: linear-gradient(180deg, #252830 0%, #171920 100%);
+  border: 1px solid #363d4a;
+  border-radius: 3px;
+  padding: 2px 6px;
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 12px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #94a3b8;
+  cursor: pointer;
+  box-shadow: 0 1px 3px rgba(0,0,0,0.4);
+  transition: all 0.12s ease;
+}
+.link-switch-btn:hover {
+  background: linear-gradient(180deg, #303540 0%, #1e222b 100%);
+  color: #f1f5f9;
+}
+.link-switch-btn.active {
+  border-color: #38bdf8;
+  color: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.3);
+}
+.link-icon {
+  font-size: 12px;
+}
+
+/* --------------------------------------------------------------------------
+   9. Module 3: High-Contrast OLED DAW Session & Broadcast Share
+   -------------------------------------------------------------------------- */
+.daw-session-display {
+  background: var(--oled-bg);
+  border: 1.5px solid var(--oled-border);
+  border-radius: 5px;
+  padding: 6px 8px;
+  box-shadow: inset 0 2px 6px rgba(0,0,0,0.8);
+  margin-bottom: 6px;
+}
+
+.daw-display-row.title-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  border-bottom: 1px solid #1a1e28;
+  padding-bottom: 3px;
+  margin-bottom: 5px;
+}
+
+.daw-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: #22c55e;
+  box-shadow: 0 0 6px #22c55e;
+}
+
+.daw-track-name {
+  flex: 1;
+  min-width: 0;
+  background: transparent;
+  border: none;
+  outline: none;
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 15px;
+  font-weight: 700;
+  color: #38bdf8;
+  letter-spacing: 0.08em;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.daw-telemetry-grid {
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 4px;
+}
+
+.telemetry-block {
+  background: #0d0f14;
+  border: 1px solid #1c202a;
+  border-radius: 3px;
+  padding: 3px 5px;
+  display: flex;
+  flex-direction: column;
+}
+
+.telem-label {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 11.5px;
+  font-weight: 800;
+  color: #64748b;
+  letter-spacing: 0.1em;
+}
+
+.telem-val {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 16px;
+  font-weight: 700;
+  color: #f8fafc;
+}
+
+.telem-val.accent {
+  color: #f59e0b;
+}
+
+/* Nixie Latency & Listener Counters */
+.nixie-counters-container {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+  margin-bottom: 6px;
+}
+
+.nixie-counter-card {
+  background: #090a0d;
+  border: 1px solid #1e222b;
+  border-radius: 4px;
+  padding: 4px 6px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+}
+
+.nixie-counter-label {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.1em;
+  color: #64748b;
+}
+
+.nixie-tube-display {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 17.5px;
+  font-weight: 700;
+  color: #f59e0b;
+  text-shadow: 0 0 8px rgba(245, 158, 11, 0.6);
+}
+.nixie-tube-display.green {
+  color: #22c55e;
+  text-shadow: 0 0 8px rgba(34, 197, 94, 0.6);
+}
+
+/* Broadcast Share Section */
+.broadcast-share-section {
+  background: #14171d;
+  border: 1px solid #282d38;
+  border-radius: 5px;
+  padding: 5px 8px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.5);
+  margin-bottom: 6px;
+}
+
+.share-header-row {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 3px;
+  gap: 6px;
+}
+
+.share-title {
+  display: block;
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  color: #94a3b8;
+  text-transform: uppercase;
+}
+
+.tunnel-status-pill {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid #334155;
+  background: #0f172a;
+  color: #f59e0b;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+}
+.tunnel-status-pill.verified {
+  color: #22c55e;
+  border-color: rgba(34, 197, 94, 0.5);
+  background: rgba(20, 83, 45, 0.35);
+}
+.tunnel-status-pill.error {
+  color: #f87171;
+  border-color: rgba(239, 68, 68, 0.45);
+  background: rgba(127, 29, 29, 0.35);
+}
+
+.broadcast-link-bar {
+  display: flex;
+  gap: 4px;
+}
+
+.stream-url-field {
+  flex: 1;
+  min-width: 0;
+  background: #090a0d;
+  border: 1px solid #20242e;
+  border-radius: 3px;
+  padding: 4px 6px;
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 14px;
+  color: #38bdf8;
+  outline: none;
+}
+
+.alt-route-btn {
+  background: linear-gradient(180deg, #334155 0%, #1e293b 100%);
+  border: 1px solid #475569;
+  border-radius: 3px;
+  padding: 4px 7px;
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+  letter-spacing: 0.06em;
+  color: #fbbf24;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.12s ease;
+}
+.alt-route-btn:hover {
+  border-color: #fbbf24;
+  filter: brightness(1.15);
+}
+
+.copy-url-btn {
+  background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+  border: 1px solid #38bdf8;
+  border-radius: 3px;
+  padding: 4px 8px;
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 14.5px;
+  font-weight: 900;
+  letter-spacing: 0.08em;
+  color: #082f49;
+  cursor: pointer;
+  white-space: nowrap;
+  transition: all 0.12s ease;
+}
+.copy-url-btn:hover {
+  filter: brightness(1.15);
+}
+.copy-url-btn:active {
+  transform: translateY(1px);
+}
+
+/* Studio Talkback / Voice Chat Rack (Discord-Style NC + Smart Gate + Volume) */
+.telem-inline {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 2px;
+  white-space: nowrap;
+}
+.telem-inline .telem-unit {
+  font-size: 10px;
+  color: #f59e0b;
+  opacity: 0.85;
+  margin-left: 1px;
+}
+
+.tx-inline-indicator {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 10px;
+  font-weight: 700;
+  color: #22c55e;
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+}
+.tx-inline-indicator .pulse-beacon {
+  width: 6px;
+  height: 6px;
+}
+
+.receiver-connect-card {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 6px 8px;
+}
+
+.receiver-connect-action-bar.compact {
+  margin-top: 0;
+}
+.receiver-connect-action-bar.compact .receiver-connect-btn {
+  padding: 0;
+  min-height: 0;
+}
+.receiver-connect-action-bar.compact .receiver-connect-lens {
+  padding: 7px 12px;
+  min-height: 0;
+}
+.receiver-connect-action-bar.compact .connect-light-text {
+  font-size: 15px;
+  line-height: 1.05;
+  letter-spacing: 0.14em;
+}
+
+.module-right {
+  gap: 7px;
+  overflow: hidden;
+}
+
+.module-right .button-strip-bottom {
+  margin-top: auto;
+  gap: 4px;
+}
+.module-right .button-strip-bottom .tactile-btn {
+  padding: 5px 3px;
+  min-height: 36px;
+}
+.module-right .button-strip-bottom .btn-label {
+  white-space: nowrap;
+  font-size: 10.5px;
+  letter-spacing: 0.04em;
+}
+.module-input .module-heading {
+  white-space: nowrap;
+  font-size: 13.5px;
+}
+
+.module-center {
+  gap: 12px;
+}
+.module-center .preset-matrix-container {
+  margin: auto 0;
+}
+
+.talkback-section {
+  background: linear-gradient(180deg, #161a22 0%, #0f1218 100%);
+  border: 1px solid #2c3340;
+  border-radius: 5px;
+  padding: 6px 8px;
+  box-shadow: inset 0 1px 4px rgba(0,0,0,0.55), 0 1px 0 rgba(255,255,255,0.03);
+  margin-bottom: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.talkback-header-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.talkback-header-row .share-title {
+  margin: 0;
+  white-space: nowrap;
+  flex-shrink: 0;
+  font-size: 11.5px;
+  color: #cbd5e1;
+}
+
+.voice-meter-track {
+  flex: 1;
+  min-width: 28px;
+  height: 6px;
+  background: #07090c;
+  border: 1px solid #232833;
+  border-radius: 3px;
+  overflow: hidden;
+  box-shadow: inset 0 1px 2px rgba(0,0,0,0.75);
+}
+
+.voice-meter-fill {
+  height: 100%;
+  width: 0%;
+  background: linear-gradient(90deg, #22c55e 0%, #f59e0b 72%, #ef4444 100%);
+  transition: width 0.045s linear, opacity 0.1s ease;
+}
+.voice-meter-fill.gated {
+  background: #475569;
+  opacity: 0.55;
+}
+
+.voice-status-pill {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 9.5px;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: 3px;
+  border: 1px solid #334155;
+  background: #0c1018;
+  color: #94a3b8;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.voice-status-pill.tx {
+  color: #fef3c7;
+  border-color: #f59e0b;
+  background: rgba(180, 83, 9, 0.6);
+  box-shadow: 0 0 8px rgba(245, 158, 11, 0.35);
+}
+.voice-status-pill.rx {
+  color: #bbf7d0;
+  border-color: #22c55e;
+  background: rgba(20, 83, 45, 0.6);
+  box-shadow: 0 0 8px rgba(34, 197, 94, 0.3);
+}
+.voice-status-pill.warn {
+  color: #fde68a;
+  border-color: #d97706;
+  background: rgba(120, 53, 15, 0.55);
+}
+.voice-status-pill.err {
+  color: #fca5a5;
+  border-color: rgba(239, 68, 68, 0.65);
+  background: rgba(127, 29, 29, 0.45);
+}
+
+.talkback-input-row {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+
+.voice-input-label {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #fbbf24;
+  flex-shrink: 0;
+}
+
+.voice-input-select {
+  flex: 1;
+  min-width: 0;
+  background: #0a0c10;
+  color: #e2e8f0;
+  border: 1px solid #2a3242;
+  border-radius: 3px;
+  padding: 3px 6px;
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 11px;
+  outline: none;
+  cursor: pointer;
+  color-scheme: dark;
+}
+.voice-input-select:hover,
+.voice-input-select:focus {
+  border-color: #f59e0b;
+}
+
+.voice-refresh-btn {
+  background: #1a1f28;
+  color: #cbd5e1;
+  border: 1px solid #333b49;
+  border-radius: 3px;
+  width: 24px;
+  height: 22px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 12px;
+  line-height: 1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: transform 0.25s ease, border-color 0.15s, color 0.15s;
+}
+.voice-refresh-btn:hover {
+  border-color: #f59e0b;
+  color: #fbbf24;
+}
+.voice-refresh-btn.spinning {
+  transform: rotate(180deg);
+}
+
+.talkback-controls-row {
+  display: flex;
+  align-items: stretch;
+  gap: 4px;
+}
+
+.voice-talk-btn {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  padding: 6px 10px;
+  border-radius: 4px;
+  border: 1.5px solid #4b5563;
+  background: linear-gradient(180deg, #323743 0%, #1d2129 55%, #161920 100%);
+  box-shadow: inset 0 1px 0 rgba(255,255,255,0.12), 0 2px 4px rgba(0,0,0,0.45);
+  cursor: pointer;
+  transition: all 0.12s ease;
+  user-select: none;
+}
+.voice-talk-btn:hover {
+  border-color: #f59e0b;
+  filter: brightness(1.1);
+}
+.voice-talk-btn:active {
+  transform: translateY(1px);
+}
+.voice-talk-led {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: #475569;
+  box-shadow: inset 0 1px 2px rgba(0,0,0,0.8);
+  transition: all 0.12s ease;
+}
+.voice-talk-text {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 13.5px;
+  font-weight: 900;
+  letter-spacing: 0.12em;
+  color: #e2e8f0;
+}
+.voice-talk-btn.talking {
+  border-color: #fbbf24;
+  background: linear-gradient(180deg, #f59e0b 0%, #d97706 55%, #92400e 100%);
+  box-shadow: 0 0 14px rgba(245, 158, 11, 0.55), inset 0 1px 1px rgba(255,255,255,0.45);
+}
+.voice-talk-btn.talking .voice-talk-led {
+  background: #fef08a;
+  box-shadow: 0 0 8px #ef4444, 0 0 4px #ffffff;
+}
+.voice-talk-btn.talking .voice-talk-text {
+  color: #1c0f00;
+}
+
+.voice-mini-btn {
+  padding: 0 8px;
+  border-radius: 3px;
+  border: 1px solid #334155;
+  background: linear-gradient(180deg, #252a34 0%, #151820 100%);
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 11px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #64748b;
+  cursor: pointer;
+  white-space: nowrap;
+  flex-shrink: 0;
+  transition: all 0.12s ease;
+}
+.voice-mini-btn:hover {
+  border-color: #64748b;
+  color: #e2e8f0;
+}
+.voice-mini-btn.active {
+  border-color: #38bdf8;
+  color: #7dd3fc;
+  background: rgba(12, 74, 110, 0.48);
+}
+.voice-mini-btn.dsp-nc.active {
+  border-color: #60a5fa;
+  color: #bfdbfe;
+  background: rgba(30, 64, 175, 0.45);
+  box-shadow: 0 0 6px rgba(96, 165, 250, 0.25);
+}
+.voice-mini-btn.dsp-gate.active {
+  border-color: #4ade80;
+  color: #bbf7d0;
+  background: rgba(20, 83, 45, 0.5);
+  box-shadow: 0 0 6px rgba(74, 222, 128, 0.22);
+}
+
+.talkback-volume-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  padding-top: 1px;
+}
+
+.voice-vol-mute-btn {
+  min-width: 40px;
+  padding: 2px 5px;
+  border-radius: 3px;
+  border: 1px solid #2e3645;
+  background: #141820;
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 10.5px;
+  font-weight: 800;
+  letter-spacing: 0.08em;
+  color: #cbd5e1;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: all 0.12s ease;
+}
+.voice-vol-mute-btn:hover {
+  border-color: #f59e0b;
+  color: #fbbf24;
+}
+.voice-vol-mute-btn.active {
+  border-color: #ef4444;
+  color: #fca5a5;
+  background: rgba(127, 29, 29, 0.45);
+}
+
+.voice-volume-slider {
+  flex: 1;
+  min-width: 0;
+  height: 5px;
+  -webkit-appearance: none;
+  appearance: none;
+  background: #080a0e;
+  border: 1px solid #272d3a;
+  border-radius: 3px;
+  outline: none;
+  cursor: pointer;
+  accent-color: #f59e0b;
+}
+.voice-volume-slider::-webkit-slider-thumb {
+  -webkit-appearance: none;
+  appearance: none;
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #fde68a 0%, #f59e0b 100%);
+  border: 1.5px solid #1e293b;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.65);
+  cursor: pointer;
+}
+.voice-volume-slider::-moz-range-thumb {
+  width: 12px;
+  height: 12px;
+  border-radius: 50%;
+  background: linear-gradient(180deg, #fde68a 0%, #f59e0b 100%);
+  border: 1.5px solid #1e293b;
+  box-shadow: 0 1px 4px rgba(0,0,0,0.65);
+  cursor: pointer;
+}
+
+.voice-volume-val {
+  min-width: 34px;
+  text-align: right;
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 10.5px;
+  font-weight: 700;
+  color: #fbbf24;
+  flex-shrink: 0;
+}
+
+.talkback-section.talkback-receiver {
+  margin-top: 0;
+}
+
+/* --------------------------------------------------------------------------
+   10. Footer Section
+   -------------------------------------------------------------------------- */
+.console-footer {
+  background: #111215;
+  border-top: 1.5px solid #20232a;
+  padding: 5px 14px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  flex-shrink: 0;
+}
+
+.footer-left .sub-label, .footer-right .footer-id {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 12px;
+  color: #64748b;
+  letter-spacing: 0.06em;
+}
+
+.footer-center .footer-banner {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 12.5px;
+  font-weight: 800;
+  letter-spacing: 0.16em;
+  color: #94a3b8;
+  text-transform: uppercase;
+}
+
+/* --------------------------------------------------------------------------
+   11. Dedicated Receiver App Layout (SUN LO RX-1)
+   -------------------------------------------------------------------------- */
+.receiver-mode .console-chassis {
+  height: 100%;
+  display: flex;
+  flex-direction: column;
+}
+
+.receiver-container {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 10px;
+  overflow: hidden;
+}
+
+.receiver-connection-card {
+  background: #15181f;
+  border: 1px solid #2c3240;
+  border-radius: 6px;
+  padding: 8px 10px;
+  box-shadow: inset 0 1px 3px rgba(0,0,0,0.5), 0 2px 6px rgba(0,0,0,0.3);
+}
+
+.rx-card-header {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  margin-bottom: 5px;
+}
+
+.rx-card-title {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 16px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: #f1f5f9;
+  text-transform: uppercase;
+}
+
+.rx-card-sub {
+  font-size: 12.5px;
+  font-family: 'Share Tech Mono', monospace;
+  color: #94a3b8;
+}
+
+.rx-link-input-group {
+  display: flex;
+  gap: 6px;
+}
+
+.rx-url-field {
+  flex: 1;
+  background: #090a0d;
+  border: 1.5px solid #282e3b;
+  border-radius: 4px;
+  padding: 6px 10px;
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 15.5px;
+  color: #38bdf8;
+  outline: none;
+}
+.rx-url-field:focus {
+  border-color: #38bdf8;
+  box-shadow: 0 0 6px rgba(56, 189, 248, 0.4);
+}
+
+.rx-btn-paste {
+  background: linear-gradient(180deg, #334155 0%, #1e293b 100%);
+  border: 1px solid #475569;
+  border-radius: 4px;
+  padding: 6px 12px;
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 15.5px;
+  font-weight: 800;
+  color: #f8fafc;
+  cursor: pointer;
+  letter-spacing: 0.08em;
+  transition: all 0.1s;
+}
+.rx-btn-paste:hover {
+  background: linear-gradient(180deg, #475569 0%, #334155 100%);
+}
+
+.rx-btn-connect {
+  background: linear-gradient(180deg, #22c55e 0%, #15803d 100%);
+  border: 1px solid #22c55e;
+  border-radius: 4px;
+  padding: 6px 14px;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  box-shadow: 0 0 10px rgba(34, 197, 94, 0.4);
+  transition: all 0.12s ease;
+}
+.rx-btn-connect:hover { filter: brightness(1.15); }
+.rx-btn-connect.connected {
+  background: linear-gradient(180deg, #ef4444 0%, #b91c1c 100%);
+  border-color: #ef4444;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.4);
+}
+
+.connect-gem {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 0 5px #ffffff;
+}
+
+.connect-text {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 15.5px;
+  font-weight: 900;
+  letter-spacing: 0.1em;
+  color: #ffffff;
+  text-transform: uppercase;
+}
+
+/* Clipboard auto-detected banner */
+.clipboard-banner {
+  margin-top: 6px;
+  background: #1e293b;
+  border: 1px solid #38bdf8;
+  border-radius: 4px;
+  padding: 4px 8px;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.banner-msg {
+  font-size: 14px;
+  font-family: 'Share Tech Mono', monospace;
+  color: #38bdf8;
+}
+.banner-action-btn {
+  background: #38bdf8;
+  border: none;
+  border-radius: 3px;
+  color: #0f172a;
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 14px;
+  font-weight: 800;
+  padding: 2px 8px;
+  cursor: pointer;
+}
+
+.receiver-bays-grid {
+  flex: 1;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 8px;
+  overflow: hidden;
+}
+
+.rx-monitor-knob-container {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  padding: 6px 0;
+}
+
+.rx-buffer-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  background: #14171d;
+  border: 1px solid #282d38;
+  border-radius: 4px;
+  padding: 4px 8px;
+  margin-top: 4px;
+}
+
+.rx-row-label {
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 13px;
+  font-weight: 800;
+  color: #94a3b8;
+  letter-spacing: 0.1em;
+}
+
+.rx-buffer-pills {
+  display: flex;
+  gap: 4px;
+}
+
+.rx-buffer-btn {
+  background: #1e222b;
+  border: 1px solid #2f3542;
+  border-radius: 3px;
+  color: #94a3b8;
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 12.5px;
+  padding: 2px 6px;
+  cursor: pointer;
+}
+.rx-buffer-btn.active {
+  background: #0284c7;
+  color: #ffffff;
+  border-color: #38bdf8;
+}
+
+/* --------------------------------------------------------------------------
+   11B. Vintage Studio Incandescent Glowing CONNECT Button (Receiver Unit)
+   -------------------------------------------------------------------------- */
+.receiver-connect-action-bar {
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  margin-top: 10px;
+  width: 100%;
+}
+
+.receiver-connect-btn {
+  background: #0b0d10;
+  border-radius: 4px;
+  border: 1.5px solid #232731;
+  box-shadow: 
+    0 2px 8px rgba(0, 0, 0, 0.7),
+    inset 0 1px 2px rgba(0, 0, 0, 0.9);
+  padding: 3px;
+  cursor: pointer;
+  outline: none;
+  width: 100%;
+  max-width: 260px;
+  transition: transform 0.1s ease, box-shadow 0.2s ease;
+}
+
+.receiver-connect-btn:hover {
+  transform: translateY(-1px);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.85);
+}
+
+.receiver-connect-btn:active {
+  transform: translateY(1px);
+}
+
+.receiver-connect-lens {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 10px 24px;
+  border-radius: 3px;
+  background: linear-gradient(180deg, #261f14 0%, #151009 100%);
+  border: 1.2px solid #3d2f1b;
+  box-shadow: 
+    inset 0 2px 4px rgba(0, 0, 0, 0.85),
+    0 1px 2px rgba(0, 0, 0, 0.5);
+  overflow: hidden;
+  transition: 
+    background 0.35s ease-out,
+    box-shadow 0.4s ease-out,
+    border-color 0.35s ease-out;
+}
+
+.receiver-connect-lens .connect-light-text {
+  font-family: 'Barlow Condensed', -apple-system, sans-serif;
+  font-size: 19.5px;
+  font-weight: 900;
+  letter-spacing: 0.20em;
+  color: #fbbf24;
+  text-transform: uppercase;
+  transition: color 0.25s ease-out, text-shadow 0.3s ease-out;
+  text-shadow: 0 0 8px rgba(245, 158, 11, 0.6);
+}
+
+/* WARMED / LIT UP STATE (Exactly matches 'SESSION LIVE' Tungsten Incandescent Light) */
+.receiver-connect-lens.live-active,
+.receiver-connect-btn.connected .receiver-connect-lens {
+  background: radial-gradient(ellipse at 50% 50%, #fffde6 0%, #fef08a 30%, #f59e0b 68%, #b45309 100%) !important;
+  border-color: #fbbf24 !important;
+  box-shadow: 
+    0 0 24px rgba(245, 158, 11, 0.95),
+    0 0 48px rgba(245, 158, 11, 0.6),
+    inset 0 0 14px rgba(254, 240, 138, 0.95),
+    inset 0 1px 2px rgba(255, 255, 255, 0.9) !important;
+}
+
+.receiver-connect-lens.live-active .connect-light-text,
+.receiver-connect-btn.connected .receiver-connect-lens .connect-light-text {
+  color: #1a0f02 !important;
+  text-shadow: 
+    0 0 2px rgba(255, 255, 255, 0.7),
+    0 1px 2px rgba(0, 0, 0, 0.5) !important;
+}
+
+/* --------------------------------------------------------------------------
+   11b. Host DAW Plugin & Desktop Standalone Dedicated High-Res Wide Layout
+   Ensures the DAW plugin opens as a full, wide rack console (1200x650+)
+   and NEVER collapses into mobile column view regardless of DPI scaling.
+   -------------------------------------------------------------------------- */
+html.plugin-host,
+body.plugin-host {
+  display: flex !important;
+  align-items: center !important;
+  justify-content: center !important;
+  overflow: hidden !important;
+  height: 100% !important;
+  width: 100% !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  background: #141519 !important;
+}
+
+html.plugin-host .console-chassis,
+body.plugin-host .console-chassis {
+  flex-shrink: 0 !important;
+  max-width: none !important;
+  min-width: 0 !important;
+  border-radius: 0 !important;
+  border: none !important;
+  box-shadow: none !important;
+  display: flex !important;
+  flex-direction: column !important;
+  overflow: hidden !important;
+}
+
+html.plugin-host .chassis-faceplate,
+body.plugin-host .chassis-faceplate {
+  flex: 1 1 0% !important;
+  display: flex !important;
+  flex-direction: column !important;
+  height: 100% !important;
+  min-height: 0 !important;
+  overflow: hidden !important;
+}
+
+html.plugin-host .console-modules-container,
+body.plugin-host .console-modules-container {
+  display: flex !important;
+  flex-direction: row !important;
+  flex-wrap: nowrap !important;
+  align-items: stretch !important;
+  flex: 1 1 0% !important;
+  gap: 14px !important;
+  padding: 10px 14px 14px 14px !important;
+  overflow: hidden !important;
+  height: auto !important;
+  min-height: 0 !important;
+}
+
+html.plugin-host .console-module,
+body.plugin-host .console-module {
+  display: flex !important;
+  flex-direction: column !important;
+  flex: 1 1 0% !important;
+  min-width: 0 !important;
+  height: 100% !important;
+}
+
+html.plugin-host .mobile-section-nav,
+body.plugin-host .mobile-section-nav {
+  display: none !important;
+}
+
+html.plugin-host .top-bar-center,
+body.plugin-host .top-bar-center {
+  display: flex !important;
+}
+
+/* --------------------------------------------------------------------------
+   12. Responsive Mobile Optimizations & Frictionless Vertical Scrolling
+   Applies exclusively to mobile web / phone receiver viewports <= 768px
+   -------------------------------------------------------------------------- */
+@media (max-width: 768px) {
+  html:not(.plugin-host),
+  body:not(.plugin-host) {
+    overflow-y: auto !important;
+    height: auto !important;
+    min-height: 100vh !important;
+    -webkit-overflow-scrolling: touch !important;
+    padding: 0 !important;
+    display: block !important;
+    background: #121417 !important;
+  }
+
+  body:not(.plugin-host) .console-chassis {
+    width: 100% !important;
+    max-width: 100% !important;
+    height: auto !important;
+    min-height: 100vh !important;
+    max-height: none !important;
+    border-radius: 0 !important;
+    border: none !important;
+    box-shadow: none !important;
+    margin: 0 !important;
+    overflow: visible !important;
+    overflow-y: visible !important;
+  }
+
+  body:not(.plugin-host) .chassis-faceplate {
+    height: auto !important;
+    min-height: 100vh !important;
+    overflow: visible !important;
+    overflow-y: visible !important;
+  }
+
+  body:not(.plugin-host) .top-bar-center {
+    display: none !important;
+  }
+
+  body:not(.plugin-host) .mobile-section-nav {
+    display: flex !important;
+    background: #0e0f13;
+    border-bottom: 1.5px solid #232730;
+    padding: 6px 8px;
+    gap: 6px;
+    overflow-x: auto;
+    position: sticky;
+    top: 0;
+    z-index: 20;
+  }
+
+  .mobile-nav-btn {
+    flex: 1;
+    min-width: 76px;
+    padding: 7px 4px;
+    font-family: 'Barlow Condensed', sans-serif;
+    font-weight: 800;
+    font-size: 11px;
+    letter-spacing: 0.08em;
+    color: #94a3b8;
+    background: #181a20;
+    border: 1px solid #2d313c;
+    border-radius: 4px;
+    cursor: pointer;
+    text-align: center;
+    white-space: nowrap;
+  }
+  .mobile-nav-btn.active {
+    background: linear-gradient(180deg, #38bdf8 0%, #0284c7 100%);
+    color: #0f172a;
+    border-color: #38bdf8;
+  }
+
+  body:not(.plugin-host) .console-modules-container {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 12px !important;
+    padding: 8px !important;
+    padding-bottom: 40px !important;
+    height: auto !important;
+    min-height: auto !important;
+    overflow: visible !important;
+    overflow-y: visible !important;
+  }
+
+  body:not(.plugin-host) .receiver-bays-grid {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 10px !important;
+    height: auto !important;
+  }
+
+  body:not(.plugin-host) .console-module.module-brushed-metal {
+    width: 100% !important;
+    padding: 12px 10px !important;
+    box-sizing: border-box !important;
+  }
+
+  /* Section Filtering on Mobile */
+  body:not(.plugin-host) .console-modules-container.filter-moduleCenter #moduleInput,
+  body:not(.plugin-host) .console-modules-container.filter-moduleCenter #moduleRight {
+    display: none !important;
+  }
+  body:not(.plugin-host) .console-modules-container.filter-moduleInput #moduleCenter,
+  body:not(.plugin-host) .console-modules-container.filter-moduleInput #moduleRight {
+    display: none !important;
+  }
+  body:not(.plugin-host) .console-modules-container.filter-moduleRight #moduleInput,
+  body:not(.plugin-host) .console-modules-container.filter-moduleRight #moduleCenter {
+    display: none !important;
+  }
+
+  .anodized-knob {
+    width: 48px !important;
+    height: 48px !important;
+  }
+  .master-red-knob {
+    width: 68px !important;
+    height: 68px !important;
+  }
+}
+
+/* --------------------------------------------------------------------------
+   Session Expired Overlay Modal
+   -------------------------------------------------------------------------- */
+.session-expired-overlay {
+  position: fixed;
+  inset: 0;
+  background: rgba(10, 12, 16, 0.88);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  z-index: 99999;
+  padding: 16px;
+  animation: fadeInModal 0.25s ease-out forwards;
+}
+
+@keyframes fadeInModal {
+  from { opacity: 0; transform: scale(0.96); }
+  to { opacity: 1; transform: scale(1); }
+}
+
+.session-expired-card {
+  background: linear-gradient(180deg, #1f242d 0%, #14171d 100%);
+  border: 2px solid #ef4444;
+  border-radius: 8px;
+  box-shadow: 0 0 25px rgba(239, 68, 68, 0.35), inset 0 1px 1px rgba(255,255,255,0.1);
+  max-width: 440px;
+  width: 100%;
+  padding: 24px 20px;
+  text-align: center;
+  color: #f1f5f9;
+  font-family: 'Barlow Condensed', sans-serif;
+}
+
+.expired-card-header {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  margin-bottom: 14px;
+}
+
+.expired-warning-icon {
+  font-size: 26px;
+  color: #ef4444;
+  text-shadow: 0 0 8px rgba(239, 68, 68, 0.6);
+}
+
+.expired-card-title {
+  font-size: 24px;
+  font-weight: 900;
+  letter-spacing: 0.14em;
+  color: #ef4444;
+  text-transform: uppercase;
+}
+
+.expired-card-body {
+  margin-bottom: 20px;
+}
+
+.expired-msg-main {
+  font-size: 18px;
+  font-weight: 700;
+  line-height: 1.35;
+  color: #f8fafc;
+  margin-bottom: 8px;
+  letter-spacing: 0.04em;
+}
+
+.expired-msg-sub {
+  font-family: 'Share Tech Mono', monospace;
+  font-size: 12.5px;
+  color: #94a3b8;
+  line-height: 1.4;
+}
+
+.expired-card-actions {
+  display: flex;
+  justify-content: center;
+}
+
+.expired-dismiss-btn {
+  background: linear-gradient(180deg, #2a313d 0%, #171b22 100%);
+  border: 1px solid #475569;
+  color: #cbd5e1;
+  font-family: 'Barlow Condensed', sans-serif;
+  font-size: 15px;
+  font-weight: 800;
+  letter-spacing: 0.12em;
+  padding: 8px 24px;
+  border-radius: 4px;
+  cursor: pointer;
+  transition: all 0.15s ease;
+}
+
+.expired-dismiss-btn:hover {
+  background: linear-gradient(180deg, #374151 0%, #1f2937 100%);
+  border-color: #ef4444;
+  color: #f8fafc;
+  box-shadow: 0 0 10px rgba(239, 68, 68, 0.4);
+}
