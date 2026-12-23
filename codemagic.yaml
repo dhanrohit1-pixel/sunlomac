@@ -1,0 +1,37 @@
+workflows:
+  build-macos-sunlo:
+    name: Build SUN LO Universal macOS Installer (.pkg)
+    instance_type: mac_mini_m2
+    max_build_duration: 40
+    environment:
+      xcode: latest
+    scripts:
+      - name: Ensure cmake & node are installed
+        script: |
+          which cmake || brew install cmake
+          which node || brew install node
+          cmake --version
+          node --version
+      - name: Build Universal 2 (arm64;x86_64) VST3, AU, Standalone & .pkg
+        script: |
+          chmod +x macos/build_macos_pkg.sh
+          bash macos/build_macos_pkg.sh
+      - name: Validate AU plugin & bundled codecs
+        script: |
+          mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
+          ditto "dist/pkg-stage/Library/Audio/Plug-Ins/Components/SUN LO.component" "$HOME/Library/Audio/Plug-Ins/Components/SUN LO.component"
+          killall -9 AudioComponentRegistrar || true
+          sleep 1
+          auval -v aufx St1a SnLo
+          SVR_BIN="dist/pkg-stage/Library/Application Support/SUN LO/server/bin"
+          ls -lh "$SVR_BIN"
+          test -x "$SVR_BIN/cloudflared-arm64"
+          test -x "$SVR_BIN/cloudflared-amd64"
+          test -x "$SVR_BIN/ffmpeg-arm64"
+          test -x "$SVR_BIN/ffmpeg-x64"
+          OPUS_BYTES="$(head -c 19200 /dev/zero | "$SVR_BIN/ffmpeg-arm64" -loglevel error -f s16le -ar 48000 -ac 2 -i pipe:0 -c:a libopus -b:a 256k -application audio -compression_level 10 -frame_duration 20 -f ogg pipe:1 | wc -c | tr -d ' ')"
+          echo "libopus 256k probe bytes: $OPUS_BYTES"
+          test "$OPUS_BYTES" -gt 32
+    artifacts:
+      - dist/SUN_LO_macOS_Installer.pkg
+      - dist/SUN_LO_macOS_Prebuilt.zip
