@@ -34,11 +34,37 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '3.2.0';
+const SERVER_VERSION = '3.3.0';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
 const CHANNELS = parseInt(process.env.CHANNELS || '2', 10);
+
+// ---------------------------------------------------------------------------
+// Permanent Cloud WebSocket Relay Config (Zero cloudflared / Zero 530 outages!)
+// Set SUNLO_RELAY_URL env var or create server/relay_config.json:
+//   { "relayUrl": "https://sunlo-relay.onrender.com", "relaySecret": "" }
+// ---------------------------------------------------------------------------
+let configuredRelayUrl = String(process.env.SUNLO_RELAY_URL || '').trim().replace(/\/+$/, '');
+let configuredRelaySecret = String(process.env.SUNLO_RELAY_SECRET || '').trim();
+try {
+  const relayCfgPath = path.join(__dirname, 'relay_config.json');
+  if (fs.existsSync(relayCfgPath)) {
+    const rawCfg = JSON.parse(fs.readFileSync(relayCfgPath, 'utf8'));
+    if (!configuredRelayUrl && typeof rawCfg.relayUrl === 'string' && /^https?:\/\//i.test(rawCfg.relayUrl.trim())) {
+      configuredRelayUrl = rawCfg.relayUrl.trim().replace(/\/+$/, '');
+    }
+    if (!configuredRelaySecret && typeof rawCfg.relaySecret === 'string') {
+      configuredRelaySecret = rawCfg.relaySecret.trim();
+    }
+  }
+} catch (err) {
+  console.warn('[Relay Config Warning]', err.message);
+}
+const relayEnabled = Boolean(configuredRelayUrl);
+if (relayEnabled) {
+  console.log(`[Relay Mode] Permanent Cloud WebSocket Relay ENABLED: ${configuredRelayUrl}`);
+}
 
 let tcpListening = false;
 let httpListening = false;
@@ -105,6 +131,10 @@ function createSession(sessionId) {
     expiredAt: null,
     tcpSocket: null,
     wsClients: new Set(),
+    relayUplink: null,
+    relayReconnectTimer: null,
+    relayBackoffMs: 1000,
+    relayStats: { opusEco: 0, opusHq: 0, opusMaster: 0, adpcm: 0, total: 0 },
     streamTier: 'realtime',
     broadcastFrequency: 98.5,
     broadcastPeakL: 0,
@@ -251,6 +281,25 @@ function expireSession(sessionId) {
   session.adpcmBatchChunks = [];
   session.adpcmBatchBytes = 0;
   session.adpcmRemainder = Buffer.alloc(0);
+
+  if (session.relayReconnectTimer) {
+    clearTimeout(session.relayReconnectTimer);
+    session.relayReconnectTimer = null;
+  }
+  if (session.relayUplink) {
+    try {
+      if (session.relayUplink.readyState === 1) {
+        session.relayUplink.send(JSON.stringify({
+          type: 'session_expire',
+          sessionId: session.id,
+          message: 'This session has expired, please ask the host for a new link'
+        }));
+      }
+      session.relayUplink.close(1000, 'Session Expired');
+    } catch (_) {}
+    session.relayUplink = null;
+  }
+  session.relayStats = { opusEco: 0, opusHq: 0, opusMaster: 0, adpcm: 0, total: 0 };
 
   const expirePayload = JSON.stringify({
     type: 'session_expired',
@@ -645,7 +694,132 @@ detectFfmpegAvailability();
  *   repeated packetCount times:
  *     [len: uint16 LE][raw Opus packet bytes]
  */
-function flushOpusBatch(tier) {
+function ensureRelayUplink(session) {
+  if (!relayEnabled || !session || session.expired || isShuttingDown) return;
+  if (session.relayUplink && (session.relayUplink.readyState === 0 || session.relayUplink.readyState === 1)) return;
+  if (session.relayReconnectTimer) return;
+
+  const wsBase = configuredRelayUrl.replace(/^https:/i, 'wss:').replace(/^http:/i, 'ws:');
+  const secretParam = configuredRelaySecret ? `&secret=${encodeURIComponent(configuredRelaySecret)}` : '';
+  const uplinkUrl = `${wsBase}/ws?role=uplink&session=${encodeURIComponent(session.id)}${secretParam}`;
+
+  let ws;
+  try {
+    ws = new WebSocket(uplinkUrl, { perMessageDeflate: false });
+  } catch (err) {
+    console.warn(`[Relay Uplink] Create failed (${session.id}):`, err.message);
+    return;
+  }
+  session.relayUplink = ws;
+  ws.isAlive = true;
+
+  ws.on('pong', () => { ws.isAlive = true; });
+
+  ws.on('open', () => {
+    session.relayBackoffMs = 1000;
+    console.log(`[Relay Uplink] Connected session=${session.id} -> ${configuredRelayUrl}`);
+    try {
+      ws.send(JSON.stringify({
+        type: 'uplink_hello',
+        sessionId: session.id,
+        opusAvailable,
+        ffmpegAvailable,
+        tier: session.streamTier,
+        controlState: session.controlState,
+        daw: session.dawMetadata
+      }));
+    } catch (_) {}
+  });
+
+  ws.on('message', (msg, isBinary) => {
+    ws.isAlive = true;
+    if (isBinary) {
+      // Remote listener two-way Talkback voice ("SUNLOVOI") -> forward to local broadcaster WebView!
+      if (Buffer.isBuffer(msg) && msg.length >= 18 && msg.length <= 4096 &&
+          msg.subarray(0, 8).equals(WS_MAGIC_VOICE)) {
+        for (const c of session.wsClients) {
+          if (c.readyState !== 1 || c.bufferedAmount > 24 * 1024) continue;
+          try { c.send(msg, { binary: true }); } catch (_) {}
+        }
+      }
+      return;
+    }
+    try {
+      const data = JSON.parse(msg.toString());
+      if (data.type === 'relay_listeners') {
+        session.relayStats = {
+          opusEco: Number(data.opusEco) || 0,
+          opusHq: Number(data.opusHq) || 0,
+          opusMaster: Number(data.opusMaster) || 0,
+          adpcm: Number(data.adpcm) || 0,
+          total: Number(data.total) || 0
+        };
+        const localCount = Array.from(session.wsClients).filter(c => !c.isBroadcaster).length
+          + session.streamTiers.low.listeners.size + session.streamTiers.hq.listeners.size;
+        const countMsg = JSON.stringify({ type: 'listeners_count', listenersCount: localCount + session.relayStats.total });
+        for (const c of session.wsClients) {
+          if (c.readyState === 1) { try { c.send(countMsg); } catch (_) {} }
+        }
+      } else if (data.type === 'voice_state') {
+        const out = JSON.stringify({ type: 'voice_state', sessionId: session.id, active: Boolean(data.active), sender: 'listener' });
+        for (const c of session.wsClients) {
+          if (c.readyState === 1) { try { c.send(out); } catch (_) {} }
+        }
+      } else if (data.type === 'param_change') {
+        if (data.id && Object.prototype.hasOwnProperty.call(session.controlState, data.id)) {
+          session.controlState[data.id] = data.value;
+        }
+        const out = JSON.stringify({ type: 'param_change', sessionId: session.id, id: data.id, value: data.value, sender: 'client' });
+        for (const c of session.wsClients) {
+          if (c.readyState === 1) { try { c.send(out); } catch (_) {} }
+        }
+      } else if (data.type === 'set_tier' && ['realtime', '320k', '128k'].includes(data.tier)) {
+        session.streamTier = data.tier;
+        const tb = JSON.stringify({
+          type: 'tier_update',
+          sessionId: session.id,
+          tier: data.tier,
+          opusBitrate: data.tier === '320k' ? 320 : (data.tier === '128k' ? 128 : 256),
+          tierLabel: data.tier === 'realtime'
+            ? '48.0 kHz | 24-BIT LOSSLESS'
+            : (data.tier === '320k' ? '48.0 kHz | 320 KBPS STUDIO HQ' : '48.0 kHz | 128 KBPS FAST ECO'),
+          fromClient: true
+        });
+        for (const c of session.wsClients) {
+          if (c.readyState === 1) { try { c.send(tb); } catch (_) {} }
+        }
+      }
+    } catch (_) {}
+  });
+
+  ws.on('close', () => {
+    if (session.relayUplink === ws) session.relayUplink = null;
+    if (session.expired || isShuttingDown) return;
+    const delay = Math.min(6000, session.relayBackoffMs);
+    session.relayBackoffMs = Math.min(6000, Math.round(delay * 1.5));
+    session.relayReconnectTimer = setTimeout(() => {
+      session.relayReconnectTimer = null;
+      ensureRelayUplink(session);
+    }, delay);
+  });
+
+  ws.on('error', () => {});
+}
+
+function getRelayOpusWant(session, tierKey) {
+  if (!session || !session.relayStats) return false;
+  if (tierKey === 'opus_eco') return session.relayStats.opusEco > 0;
+  if (tierKey === 'opus_hq') return session.relayStats.opusHq > 0;
+  if (tierKey === 'opus_master') return session.relayStats.opusMaster > 0;
+  return false;
+}
+
+function flushOpusBatch(tier, session, tierKey) {
+  if (tier.wsListeners.size === 0 && !getRelayOpusWant(session, tierKey)) {
+    if (tier.batchTimer) { clearTimeout(tier.batchTimer); tier.batchTimer = null; }
+    tier.packetBatch = [];
+    return;
+  }
   if (tier.batchTimer) {
     clearTimeout(tier.batchTimer);
     tier.batchTimer = null;
@@ -653,7 +827,6 @@ function flushOpusBatch(tier) {
   const pkts = tier.packetBatch;
   if (!pkts || pkts.length === 0) return;
   tier.packetBatch = [];
-  if (tier.wsListeners.size === 0) return;
 
   let bodyBytes = 0;
   for (const p of pkts) bodyBytes += 2 + p.length;
@@ -681,6 +854,11 @@ function flushOpusBatch(tier) {
       ws.send(frame, { binary: true });
     } catch (_) {
       tier.wsListeners.delete(ws);
+    }
+  }
+  if (session && session.relayUplink && session.relayUplink.readyState === 1 && getRelayOpusWant(session, tierKey)) {
+    if (session.relayUplink.bufferedAmount < 128 * 1024) {
+      try { session.relayUplink.send(frame, { binary: true }); } catch (_) {}
     }
   }
 }
@@ -733,9 +911,9 @@ function handleOggOpusChunk(session, tierKey, chunk) {
             tier.packetBatch.push(pkt);
             if (tier.packetBatch.length >= 2) {
               // 2 x 20ms = 40ms low-latency frame batch (~25 pkt/s, ~480B/pkt!)
-              flushOpusBatch(tier);
+              flushOpusBatch(tier, session, tierKey);
             } else if (!tier.batchTimer) {
-              tier.batchTimer = setTimeout(() => flushOpusBatch(tier), 28);
+              tier.batchTimer = setTimeout(() => flushOpusBatch(tier, session, tierKey), 28);
             }
           }
         }
@@ -1052,6 +1230,7 @@ const tcpServer = net.createServer((socket) => {
           try { boundSession.tcpSocket.destroy(); } catch (_) {}
         }
         boundSession.tcpSocket = socket;
+        if (relayEnabled) ensureRelayUplink(boundSession);
 
         if (leftover.length > 0) {
           processAudioChunk(boundSession, leftover);
@@ -1069,6 +1248,7 @@ const tcpServer = net.createServer((socket) => {
           boundSession.disconnectTimer = null;
         }
         boundSession.tcpSocket = socket;
+        if (relayEnabled) ensureRelayUplink(boundSession);
         const chunk = headerBuffer;
         headerBuffer = Buffer.alloc(0);
         processAudioChunk(boundSession, chunk);
@@ -1138,11 +1318,13 @@ const tcpServer = net.createServer((socket) => {
       clearTimeout(session.adpcmFlushTimer);
       session.adpcmFlushTimer = null;
     }
-    let hasAdpcmClient = false;
-    for (const ws of session.wsClients) {
-      if (!ws.isBroadcaster && ws.readyState === 1 && ws.transport === 'ws_adpcm') {
-        hasAdpcmClient = true;
-        break;
+    let hasAdpcmClient = Boolean(session.relayStats && session.relayStats.adpcm > 0 && session.relayUplink && session.relayUplink.readyState === 1);
+    if (!hasAdpcmClient) {
+      for (const ws of session.wsClients) {
+        if (!ws.isBroadcaster && ws.readyState === 1 && ws.transport === 'ws_adpcm') {
+          hasAdpcmClient = true;
+          break;
+        }
       }
     }
 
@@ -1201,6 +1383,15 @@ const tcpServer = net.createServer((socket) => {
         } catch (_) {
           session.wsClients.delete(ws);
         }
+      }
+    }
+
+    if (session.relayStats && session.relayStats.adpcm > 0 && session.relayUplink && session.relayUplink.readyState === 1 && session.relayUplink.bufferedAmount < 128 * 1024) {
+      const relayPacket = (session.streamTier === '128k')
+        ? (cachedAdpcmEcoStereo || (cachedAdpcmEcoStereo = encodeAdpcmPacket(session, raw, 'eco_stereo')))
+        : (cachedAdpcmHq || (cachedAdpcmHq = encodeAdpcmPacket(session, raw, 'hq_stereo')));
+      if (relayPacket) {
+        try { session.relayUplink.send(relayPacket, { binary: true }); } catch (_) {}
       }
     }
   }
@@ -1277,6 +1468,9 @@ const tcpServer = net.createServer((socket) => {
           try { ws.send(telemPayload); } catch (_) {}
         }
       }
+      if (session.relayUplink && session.relayUplink.readyState === 1 && session.relayStats && session.relayStats.total > 0) {
+        try { session.relayUplink.send(telemPayload); } catch (_) {}
+      }
       session.broadcastPeakL = 0;
       session.broadcastPeakR = 0;
     }
@@ -1296,7 +1490,8 @@ const tcpServer = net.createServer((socket) => {
     if (opusAvailable) {
       for (const key of ['opus_eco', 'opus_hq', 'opus_master']) {
         const tier = session.streamTiers[key];
-        if (tier && tier.wsListeners && tier.wsListeners.size > 0) {
+        const needed = tier && ((tier.wsListeners && tier.wsListeners.size > 0) || getRelayOpusWant(session, key));
+        if (needed) {
           if (!tier.ffmpeg) spawnOpusTranscoder(session, key);
           if (tier.ffmpeg && tier.ffmpeg.stdin && !tier.ffmpeg.stdin.destroyed) {
             try { tier.ffmpeg.stdin.write(alignedChunk); } catch (_) {}
@@ -1748,6 +1943,10 @@ wss.on('connection', (ws, req) => {
     ? (resolveListenerSession('default') || getOrCreateSession(sessionId))
     : getOrCreateSession(sessionId);
 
+  if (isBroadcaster && relayEnabled) {
+    ensureRelayUplink(session);
+  }
+
   if (session.expired) {
     ws.send(JSON.stringify({
       type: 'session_expired',
@@ -1900,6 +2099,9 @@ wss.on('connection', (ws, req) => {
             session.wsClients.delete(client);
           }
         }
+        if (session.relayUplink && session.relayUplink.readyState === 1 && session.relayUplink.bufferedAmount < 24 * 1024) {
+          try { session.relayUplink.send(message, { binary: true }); } catch (_) {}
+        }
       }
       return;
     }
@@ -1964,6 +2166,9 @@ wss.on('connection', (ws, req) => {
                 try { client.send(tierBroadcast); } catch (_) {}
               }
             }
+            if (session.relayUplink && session.relayUplink.readyState === 1) {
+              try { session.relayUplink.send(tierBroadcast); } catch (_) {}
+            }
           }
         } else if (data.type === 'voice_state') {
           const voiceStateMsg = JSON.stringify({
@@ -1976,6 +2181,9 @@ wss.on('connection', (ws, req) => {
             if (client !== ws && client.readyState === 1) {
               try { client.send(voiceStateMsg); } catch (_) {}
             }
+          }
+          if (session.relayUplink && session.relayUplink.readyState === 1) {
+            try { session.relayUplink.send(voiceStateMsg); } catch (_) {}
           }
         } else if (data.type === 'param_change') {
           if (data.id && Object.prototype.hasOwnProperty.call(session.controlState, data.id)) {
@@ -1992,6 +2200,9 @@ wss.on('connection', (ws, req) => {
             if (client !== ws && client.readyState === 1) {
               try { client.send(paramMsg); } catch (_) {}
             }
+          }
+          if (session.relayUplink && session.relayUplink.readyState === 1) {
+            try { session.relayUplink.send(paramMsg); } catch (_) {}
           }
         }
       } catch (_) {}
@@ -2440,6 +2651,7 @@ async function verifyAndActivateRoute(routeKey, candidateUrl, gen, initialDelayM
 }
 
 function getTunnelStatusSummary() {
+  if (relayEnabled) return 'verified';
   if (configuredPublicUrl) return 'verified';
   const s = tunnelRoutes.cloudflare.status;
   if (s === 'verifying' || s === 'starting' || s === 'initializing') {
@@ -2663,6 +2875,20 @@ app.get('/api/public-url', (req, res) => {
   const localIp = getLocalIp();
   const sessionId = req.query.session || '';
   const sessionParam = sessionId ? `?session=${encodeURIComponent(sessionId)}` : '';
+  if (relayEnabled) {
+    return res.json({
+      publicUrl: configuredRelayUrl,
+      backupUrl: null,
+      hasTunnel: true,
+      tunnelStatus: 'verified',
+      cfStatus: 'verified',
+      cfError: '',
+      activeProvider: 'relay',
+      localLanUrl: `http://${localIp}:${HTTP_PORT}/receiver.html${sessionParam}`,
+      sessionUrl: `${configuredRelayUrl}/receiver.html${sessionParam}`,
+      backupSessionUrl: null
+    });
+  }
   const hasTunnel = Boolean(configuredPublicUrl);
   const cleanPrimary = configuredPublicUrl ? configuredPublicUrl.replace(/\/+$/, '') : null;
   const cleanBackup = configuredBackupUrl ? configuredBackupUrl.replace(/\/+$/, '') : null;
@@ -2711,9 +2937,10 @@ app.get('/health', (req, res) => {
     ffmpegAvailable,
     opusAvailable,
     tunnelStatus: getTunnelStatusSummary(),
-    cfStatus: tunnelRoutes.cloudflare.status,
-    cfError: tunnelRoutes.cloudflare.lastError || '',
-    hasTunnel: Boolean(configuredPublicUrl),
+    cfStatus: relayEnabled ? 'verified' : tunnelRoutes.cloudflare.status,
+    cfError: relayEnabled ? '' : (tunnelRoutes.cloudflare.lastError || ''),
+    activeProvider: relayEnabled ? 'relay' : (configuredPublicUrl ? 'cloudflare' : null),
+    hasTunnel: relayEnabled || Boolean(configuredPublicUrl),
     timestamp: new Date().toISOString()
   });
 });
@@ -2780,7 +3007,9 @@ httpServer.listen(HTTP_PORT, '0.0.0.0', () => {
   console.log(` [Receiver UI]  http://127.0.0.1:${HTTP_PORT}/receiver.html`);
   console.log('====================================================\n');
 
-  startCloudflareTunnel();
+  if (!relayEnabled) {
+    startCloudflareTunnel();
+  }
 });
 
 process.on('SIGINT', shutdown);
