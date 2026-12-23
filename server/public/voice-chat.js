@@ -1,5 +1,7 @@
 // ============================================================================
-//   SUN LO — Shared Two-Way Studio Talkback / Voice Chat Engine (v3.4.0)
+//   SUN LO — Shared Two-Way Studio Talkback / Voice Chat Engine (v3.4.1)
+//   - DAW-Safe Host Capture: disables OS VPIO/echoCancellation/AGC/NS in host
+//     plugin mode so Logic Pro / Ableton audio interfaces NEVER lose mic signal!
 //   - True Multi-Speaker Mixer: independent per-speaker jitter buffers
 //     (keyed by byte 9 speakerId) + sqrt(N) gain scaling + tanh soft-limiter
 //     so 2, 3, 5, 10+ simultaneous speakers sound crystal clear (zero stutter!)
@@ -540,7 +542,12 @@
       }
       unlockingMics = true;
       try {
-        const tempStream = await navigator.mediaDevices.getUserMedia({ audio: true });
+        // In DAW host mode, NEVER pass bare { audio: true } or enable OS VPIO/echoCancellation —
+        // macOS WKWebView can hijack/reset CoreAudio audio interfaces in Logic Pro!
+        const probeConstraints = (role === 'host')
+          ? { audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false } }
+          : { audio: true };
+        const tempStream = await navigator.mediaDevices.getUserMedia(probeConstraints);
         micPermUnlocked = true;
         lastErrorText = '';
         tempStream.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
@@ -579,7 +586,9 @@
 
         const defOpt = document.createElement('option');
         defOpt.value = '';
-        defOpt.textContent = hasRealLabels ? 'System Default Mic' : 'Click Refresh to Show All Mics…';
+        defOpt.textContent = hasRealLabels
+          ? (role === 'host' ? 'Default Mic (Pick Mac Mic for Recording)' : 'System Default Mic')
+          : 'Click Refresh to Show All Mics…';
         inputSelect.appendChild(defOpt);
 
         const seen = new Set();
@@ -777,12 +786,22 @@
       }
 
       const desiredId = (inputSelect && inputSelect.value) || selectedDeviceId || '';
-      const baseAudio = {
-        echoCancellation: true,
-        noiseSuppression: ncEnabled,
-        autoGainControl: ncEnabled,
-        channelCount: 1
-      };
+      // In DAW host mode (Logic Pro / Ableton / FL), disable OS-level echoCancellation,
+      // noiseSuppression, autoGainControl & forced mono channelCount so macOS CoreAudio
+      // NEVER enables Voice Processing I/O (VPIO) or hijacks/silences the audio interface.
+      // Our JS DSP chain (85Hz HPF + 3.6kHz presence + compressor + adaptive gate) stays active!
+      const baseAudio = (role === 'host')
+        ? {
+            echoCancellation: false,
+            noiseSuppression: false,
+            autoGainControl: false
+          }
+        : {
+            echoCancellation: true,
+            noiseSuppression: ncEnabled,
+            autoGainControl: ncEnabled,
+            channelCount: 1
+          };
 
       let stream = null;
       try {
@@ -1197,12 +1216,16 @@
     }
 
     if (inputSelect) {
-      inputSelect.addEventListener('mousedown', () => {
-        if (!micPermUnlocked) unlockMicPermissionsAndList();
-      });
-      inputSelect.addEventListener('focus', () => {
-        if (!micPermUnlocked) unlockMicPermissionsAndList();
-      });
+      // Only auto-probe mic permission on browser listeners; inside DAW host plugins
+      // (Logic Pro / Ableton), only probe when the user explicitly clicks Refresh or Talk.
+      if (role !== 'host') {
+        inputSelect.addEventListener('mousedown', () => {
+          if (!micPermUnlocked) unlockMicPermissionsAndList();
+        });
+        inputSelect.addEventListener('focus', () => {
+          if (!micPermUnlocked) unlockMicPermissionsAndList();
+        });
+      }
       inputSelect.addEventListener('change', async () => {
         selectedDeviceId = inputSelect.value || '';
         try { localStorage.setItem(STORAGE_KEY_INPUT, selectedDeviceId); } catch (_) {}
