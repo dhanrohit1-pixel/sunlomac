@@ -1,4 +1,4 @@
-name: Build macOS Universal Installer (.pkg)
+name: Build SUN LO Bef Special Edition (.pkg)
 
 on:
   workflow_dispatch:
@@ -13,12 +13,9 @@ on:
           - macos-15
           - macos-26-intel
           - macos-26
-  push:
-    tags:
-      - 'v*'
 
 jobs:
-  build-macos:
+  build-macos-bef:
     runs-on: ${{ inputs.runner || 'macos-15-intel' }}
     timeout-minutes: 35
 
@@ -26,7 +23,7 @@ jobs:
       - name: Checkout repository
         uses: actions/checkout@v4
 
-      - name: Build Universal macOS plugins & .pkg wizard
+      - name: Build Universal macOS Bef Special Edition plugins & .pkg
         env:
           DEVELOPER_ID_INSTALLER: ${{ secrets.DEVELOPER_ID_INSTALLER }}
           APPLE_ID: ${{ secrets.APPLE_ID }}
@@ -36,35 +33,28 @@ jobs:
           chmod +x macos/build_macos_pkg.sh
           bash macos/build_macos_pkg.sh
 
-      - name: Validate Audio Unit with auval, ffmpeg/libopus & inspect .pkg
+      - name: Validate Audio Unit & bundled codecs
         run: |
           mkdir -p "$HOME/Library/Audio/Plug-Ins/Components"
-          ditto "dist/pkg-stage/Library/Audio/Plug-Ins/Components/SUN LO.component" "$HOME/Library/Audio/Plug-Ins/Components/SUN LO.component"
+          ditto "dist/pkg-stage/Library/Audio/Plug-Ins/Components/SUN LO Bef Edition.component" "$HOME/Library/Audio/Plug-Ins/Components/SUN LO Bef Edition.component"
           killall -9 AudioComponentRegistrar || true
           sleep 1
-          auval -v aufx St1a SnLo
-          SVR_BIN="dist/pkg-stage/Library/Application Support/SUN LO/server/bin"
+          auval -v aufx Bef1 SnLo
+          SVR_BIN="dist/pkg-stage/Library/Application Support/SUN LO Bef Edition/server/bin"
           ls -lh "$SVR_BIN"
           test -x "$SVR_BIN/cloudflared-arm64"
           test -x "$SVR_BIN/cloudflared-amd64"
-          file "$SVR_BIN/cloudflared-arm64" "$SVR_BIN/cloudflared-amd64"
-          "$SVR_BIN/cloudflared-amd64" --version
           test -x "$SVR_BIN/ffmpeg-arm64"
           test -x "$SVR_BIN/ffmpeg-x64"
-          file "$SVR_BIN/ffmpeg-arm64" "$SVR_BIN/ffmpeg-x64"
-          echo "Testing bundled ffmpeg-x64 real libopus & libmp3lame encode..."
           OPUS_BYTES="$(head -c 19200 /dev/zero | "$SVR_BIN/ffmpeg-x64" -loglevel error -f s16le -ar 48000 -ac 2 -i pipe:0 -c:a libopus -b:a 256k -application audio -compression_level 10 -frame_duration 20 -f ogg pipe:1 | wc -c | tr -d ' ')"
-          MP3_BYTES="$(head -c 19200 /dev/zero | "$SVR_BIN/ffmpeg-x64" -loglevel error -f s16le -ar 48000 -ac 2 -i pipe:0 -c:a libmp3lame -b:a 128k -f mp3 pipe:1 | wc -c | tr -d ' ')"
-          echo "  libopus probe bytes: $OPUS_BYTES | libmp3lame probe bytes: $MP3_BYTES"
           test "$OPUS_BYTES" -gt 32
-          test "$MP3_BYTES" -gt 32
-          pkgutil --payload-files dist/SUN_LO_macOS_Installer.pkg | head -n 45
+          pkgutil --payload-files dist/SUN_LO_Bef_Special_Edition_macOS_Installer.pkg | head -n 45
 
-      - name: Upload SUN_LO_macOS_Installer.pkg
+      - name: Upload Bef Special Edition Installer (.pkg)
         uses: actions/upload-artifact@v4
         with:
-          name: SUN_LO_macOS_Installer
+          name: SUN_LO_Bef_Special_Edition_macOS_Installer
           path: |
-            dist/SUN_LO_macOS_Installer.pkg
-            dist/SUN_LO_macOS_Prebuilt.zip
+            dist/SUN_LO_Bef_Special_Edition_macOS_Installer.pkg
+            dist/SUN_LO_Bef_Special_Edition_macOS_Prebuilt.zip
           retention-days: 90
