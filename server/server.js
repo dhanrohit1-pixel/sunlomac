@@ -34,7 +34,7 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '2.9.0';
+const SERVER_VERSION = '3.0.0';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
@@ -338,6 +338,7 @@ function pushRecentChunk(session, tierKey, chunk) {
 const WS_MAGIC_MP3 = Buffer.from('SUNLOMP3', 'ascii');
 const WS_MAGIC_ADPCM = Buffer.from('SUNLOADP', 'ascii');
 const WS_MAGIC_OPUS = Buffer.from('SUNLOOPU', 'ascii');
+const WS_MAGIC_VOICE = Buffer.from('SUNLOVOI', 'ascii');
 
 // Built-in zero-dependency IMA ADPCM encoder (4:1 compression, self-contained packets)
 const IMA_STEP_TABLE = new Int32Array([
@@ -1451,12 +1452,14 @@ const bundledReceiverCompressedCache = new Map();
 function getBundledReceiverTemplate() {
   const htmlPath = path.join(PUBLIC_DIR, 'receiver.html');
   const cssPath = path.join(PUBLIC_DIR, 'style.css');
+  const voiceJsPath = path.join(PUBLIC_DIR, 'voice-chat.js');
   const jsPath = path.join(PUBLIC_DIR, 'receiver.js');
 
   const sHtml = fs.statSync(htmlPath);
   const sCss = fs.statSync(cssPath);
+  const sVoice = fs.existsSync(voiceJsPath) ? fs.statSync(voiceJsPath) : { mtimeMs: 0 };
   const sJs = fs.statSync(jsPath);
-  const key = `${sHtml.mtimeMs}|${sCss.mtimeMs}|${sJs.mtimeMs}`;
+  const key = `${sHtml.mtimeMs}|${sCss.mtimeMs}|${sVoice.mtimeMs}|${sJs.mtimeMs}`;
 
   if (bundledReceiverTemplateCache && bundledReceiverTemplateCache.key === key) {
     return bundledReceiverTemplateCache;
@@ -1466,6 +1469,9 @@ function getBundledReceiverTemplate() {
   let css = fs.readFileSync(cssPath, 'utf8')
     .replace(/url\(['"]?brushed_metal\.jpg['"]?\)/gi,
       'linear-gradient(135deg, rgba(255,255,255,0.08) 0%, rgba(0,0,0,0.06) 50%, rgba(255,255,255,0.06) 100%)');
+  const voiceJs = fs.existsSync(voiceJsPath)
+    ? fs.readFileSync(voiceJsPath, 'utf8').replace(/<\/script>/gi, '<\\/script>')
+    : '';
   const js = fs.readFileSync(jsPath, 'utf8').replace(/<\/script>/gi, '<\\/script>');
 
   const inlineIcon = '<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns=\'http://www.w3.org/2000/svg\' viewBox=\'0 0 16 16\'%3E%3Crect width=\'16\' height=\'16\' rx=\'4\' fill=\'%23141519\'/%3E%3Ccircle cx=\'8\' cy=\'8\' r=\'5\' fill=\'%23f59e0b\'/%3E%3C/svg%3E">';
@@ -1477,11 +1483,12 @@ function getBundledReceiverTemplate() {
     .replace(/<link[^>]*rel="icon"[^>]*>\s*/i, inlineIcon + '\n')
     .replace(/<link[^>]*rel="stylesheet"[^>]*href="style\.css"[^>]*>\s*/i, '')
     .replace(/<link[^>]*rel="preload"[^>]*href="receiver\.js"[^>]*>\s*/i, '')
+    .replace(/<script\s+src="voice-chat\.js"><\/script>\s*/i, '')
     .replace(/<link[^>]*fonts\.googleapis\.com[^>]*>\s*/gi, '')
     .replace(/<link[^>]*fonts\.gstatic\.com[^>]*>\s*/gi, '')
     .replace(/<noscript>[\s\S]*?<\/noscript>\s*/gi, '')
     .replace('</head>', `<!--SUNLO_BOOT_SCRIPT-->\n<style>${css}</style>\n</head>`)
-    .replace(/<script\s+src="receiver\.js"><\/script>/i, `<script>${js}</script>\n${deferredFonts}`);
+    .replace(/<script\s+src="receiver\.js"><\/script>/i, `<script>${voiceJs}</script>\n<script>${js}</script>\n${deferredFonts}`);
 
   bundledReceiverCompressedCache.clear();
   bundledReceiverTemplateCache = { key, html };
@@ -1873,6 +1880,22 @@ wss.on('connection', (ws, req) => {
 
   ws.on('message', (message, isBinary) => {
     ws.isAlive = true;
+    if (isBinary) {
+      // Dedicated low-latency two-way Talkback voice relay ("SUNLOVOI", ~67 kbps mono ADPCM)
+      if (Buffer.isBuffer(message) && message.length >= 18 && message.length <= 4096 &&
+          message.subarray(0, 8).equals(WS_MAGIC_VOICE)) {
+        for (const client of session.wsClients) {
+          if (client === ws || client.readyState !== 1) continue;
+          if (client.bufferedAmount > 24 * 1024) continue;
+          try {
+            client.send(message, { binary: true });
+          } catch (_) {
+            session.wsClients.delete(client);
+          }
+        }
+      }
+      return;
+    }
     if (!isBinary) {
       try {
         const data = JSON.parse(message.toString());
@@ -1932,6 +1955,18 @@ wss.on('connection', (ws, req) => {
               if (client.readyState === 1) {
                 try { client.send(tierBroadcast); } catch (_) {}
               }
+            }
+          }
+        } else if (data.type === 'voice_state') {
+          const voiceStateMsg = JSON.stringify({
+            type: 'voice_state',
+            sessionId: session.id,
+            active: Boolean(data.active),
+            sender: ws.isBroadcaster ? 'host' : 'listener'
+          });
+          for (const client of session.wsClients) {
+            if (client !== ws && client.readyState === 1) {
+              try { client.send(voiceStateMsg); } catch (_) {}
             }
           }
         } else if (data.type === 'param_change') {

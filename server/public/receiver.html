@@ -426,6 +426,32 @@
             </div>
           </div>
 
+          <!-- Studio Talkback / Voice Chat Section (Two-Way Voice Back to Host) -->
+          <div class="talkback-section talkback-receiver" id="talkbackSection">
+            <div class="talkback-header-row">
+              <span class="share-title">VOICE CHAT / TALKBACK:</span>
+              <div class="voice-meter-track" title="Microphone Input Level">
+                <div class="voice-meter-fill" id="voiceLevelFill"></div>
+              </div>
+              <span class="voice-status-pill" id="voiceStatusPill" title="Voice chat status">READY</span>
+            </div>
+            <div class="talkback-input-row">
+              <label class="voice-input-label" for="voiceInputSelect">IN</label>
+              <select class="voice-input-select" id="voiceInputSelect" title="Select microphone input for Talkback voice chat">
+                <option value="">System Default Mic</option>
+              </select>
+              <button type="button" class="voice-refresh-btn" id="btnRefreshVoiceInputs" title="Refresh microphone input devices">&#x21bb;</button>
+            </div>
+            <div class="talkback-controls-row">
+              <button type="button" class="voice-talk-btn" id="btnVoiceTalk" title="Talk live back to the host studio">
+                <span class="voice-talk-led" id="voiceTalkLed"></span>
+                <span class="voice-talk-text" id="voiceTalkText">TALK</span>
+              </button>
+              <button type="button" class="voice-mini-btn" id="btnVoiceMode" title="Switch between Latch (click toggle) and Hold (push-to-talk)">LATCH</button>
+              <button type="button" class="voice-mini-btn rx-btn" id="btnVoiceMuteRx" title="Mute or unmute incoming host voice chat">RX ON</button>
+            </div>
+          </div>
+
           <!-- Bottom Button Row: Mute L, Mute R, Mono, Phase Invert, Swap Channels -->
           <div class="button-strip-bottom">
             <button class="tactile-btn mute-btn" id="btnMuteL" title="Mute Left Channel">
@@ -486,6 +512,7 @@
     </div>
   </div>
 
+  <script src="voice-chat.js"></script>
   <script src="receiver.js"></script>
 </body>
 </html>

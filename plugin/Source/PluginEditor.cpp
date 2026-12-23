@@ -389,8 +389,10 @@ MasterStreamerAudioProcessorEditor::MasterStreamerAudioProcessorEditor (MasterSt
     setSize (1200, 650);
 
 #if JUCE_WINDOWS
-    // Hardware-mute WebView2 and disable cross-process DirectComposition GPU surfaces that turn black inside FL Studio's child HWNDs.
-    SetEnvironmentVariableW (L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", L"--mute-audio --disable-gpu-compositing");
+    // Disable cross-process DirectComposition GPU surfaces that turn black inside FL Studio's child HWNDs.
+    // Audio playback of the master bus is already disabled in app.js inside plugin hosts; leaving audio unmuted
+    // enables two-way Talkback / Voice Chat playback right inside the plugin.
+    SetEnvironmentVariableW (L"WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS", L"--disable-gpu-compositing");
 #endif
 
     juce::WebBrowserComponent::Options options;

@@ -38,6 +38,8 @@ juce_add_plugin(MasterStreamer
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
+    MICROPHONE_PERMISSION_ENABLED TRUE
+    MICROPHONE_PERMISSION_TEXT "SUN LO needs microphone access for studio Talkback / Voice Chat."
     ${EXTRA_PLUGIN_ARGS}
     AU_MAIN_TYPE kAudioUnitType_Effect
     VST3_CATEGORIES Fx

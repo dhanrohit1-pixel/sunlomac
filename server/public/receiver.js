@@ -1146,7 +1146,7 @@
       const hostName = (window.location && window.location.hostname) || '';
       const isLhrLink = hostName.includes('lhr.') || hostName.includes('localhost.run');
       const routeTag = isRemoteHost ? 'CF' : 'LAN';
-      footerStatusEl.textContent = `v2.9.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
+      footerStatusEl.textContent = `v3.0.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 
@@ -1544,6 +1544,8 @@
               }
               if (data.peakL !== undefined && data.peakL > currentPeakL) currentPeakL = data.peakL;
               if (data.peakR !== undefined && data.peakR > currentPeakR) currentPeakR = data.peakR;
+            } else if (data.type === 'voice_state') {
+              if (voiceChat) voiceChat.handleState(data);
             } else if (data.type === 'param_change') {
               applyControlState(data.id, data.value);
             }
@@ -1552,6 +1554,10 @@
         }
 
         if (event.data instanceof ArrayBuffer) {
+          // Handle two-way Talkback voice packets ("SUNLOVOI") separately from music stream counters
+          if (voiceChat && voiceChat.handleBinary(event.data)) {
+            return;
+          }
           lastAudioPacketMs = performance.now();
           audioPacketCount++;
           hostTcpLive = true;
@@ -2307,6 +2313,21 @@
   applyStreamScale(currentStreamScale);
   window.addEventListener('resize', () => applyStreamScale(currentStreamScale));
   window.addEventListener('DOMContentLoaded', () => applyStreamScale(currentStreamScale));
+
+  const voiceChat = (window.SunLoVoiceChat && typeof window.SunLoVoiceChat.create === 'function')
+    ? window.SunLoVoiceChat.create({
+        role: 'listener',
+        getWs: () => ws,
+        getAudioContext: () => audioCtx,
+        onDuck: (active) => {
+          if (outputTrimGain && audioCtx) {
+            // Smooth studio talkback auto-duck (-8 dB on music while host speaks)
+            const target = active ? 0.38 : 1.0;
+            outputTrimGain.gain.setTargetAtTime(target, audioCtx.currentTime, active ? 0.04 : 0.16);
+          }
+        }
+      })
+    : null;
 
   animateMeters();
 

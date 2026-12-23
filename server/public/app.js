@@ -540,6 +540,8 @@
               if (data.tier) {
                 applyTierFromRemote(data.tier);
               }
+            } else if (data.type === 'voice_state') {
+              if (voiceChat) voiceChat.handleState(data);
             } else if (data.type === 'param_change') {
               applyParamFromRemote(data.id, data.value);
             }
@@ -547,7 +549,12 @@
           return;
         }
 
-        // B. Binary PCM Audio Chunks (Over Web Stream)
+        // B. Binary Talkback Voice Chat ("SUNLOVOI") — always audible to host
+        if (event.data instanceof ArrayBuffer && voiceChat && voiceChat.handleBinary(event.data)) {
+          return;
+        }
+
+        // C. Binary PCM Audio Chunks (Over Web Stream)
         if (event.data instanceof ArrayBuffer && !isPluginHost && audioCtx && masterGain) {
           playStreamingPcmChunk(event.data);
         }
@@ -1592,6 +1599,14 @@
       if (modal) modal.style.display = 'none';
     });
   }
+
+  const voiceChat = (window.SunLoVoiceChat && typeof window.SunLoVoiceChat.create === 'function')
+    ? window.SunLoVoiceChat.create({
+        role: 'host',
+        getWs: () => ws,
+        getAudioContext: () => null // Dedicated playback AudioContext so WebView host stays completely isolated from music metering
+      })
+    : null;
 
   startWebSocket();
   animateMeters();

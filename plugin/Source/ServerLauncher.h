@@ -17,7 +17,7 @@
 
 namespace SunLoServerLauncher
 {
-    static constexpr const char* kExpectedServerVersion = "2.9.0";
+    static constexpr const char* kExpectedServerVersion = "3.0.0";
 
     inline juce::File findServerScript()
     {
