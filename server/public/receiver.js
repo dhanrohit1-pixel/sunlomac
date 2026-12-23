@@ -1146,7 +1146,7 @@
       const hostName = (window.location && window.location.hostname) || '';
       const isLhrLink = hostName.includes('lhr.') || hostName.includes('localhost.run');
       const routeTag = isRemoteHost ? 'CF' : 'LAN';
-      footerStatusEl.textContent = `v3.1.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
+      footerStatusEl.textContent = `v3.1.1 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 

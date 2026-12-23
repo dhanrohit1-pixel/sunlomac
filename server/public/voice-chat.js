@@ -1,5 +1,5 @@
 // ============================================================================
-//   SUN LO — Shared Two-Way Studio Talkback / Voice Chat Engine (v3.1.0)
+//   SUN LO — Shared Two-Way Studio Talkback / Voice Chat Engine (v3.1.1)
 //   - Dedicated low-latency 16 kHz mono IMA ADPCM ("SUNLOVOI", ~67 kbps)
 //   - Discord-like voice DSP: Noise Cancellation (native NS + 85Hz HPF +
 //     3.6kHz presence + broadcast compressor) & Smart Adaptive Noise Gate
@@ -31,12 +31,14 @@
 
   const CAPTURE_WORKLET_CODE = `
     class SunLoVoiceCaptureWorklet extends AudioWorkletProcessor {
-      constructor() {
+      constructor(options) {
         super();
+        const opts = (options && options.processorOptions) || {};
+        const inRate = (typeof sampleRate === 'number' && sampleRate > 0) ? sampleRate : (Number(opts.inputRate) || 48000);
         this.targetRate = 16000;
-        this.ratio = sampleRate / this.targetRate;
-        this.acc = 0;
-        this.phase = 0;
+        this.ratio = inRate / this.targetRate;
+        this.pos = 0.0;
+        this.prev = 0.0;
         this.out = new Float32Array(640);
         this.outIdx = 0;
       }
@@ -44,20 +46,26 @@
         const input = inputs[0];
         if (!input || !input[0]) return true;
         const ch = input[0];
-        for (let i = 0; i < ch.length; i++) {
-          this.acc += ch[i];
-          this.phase += 1.0;
-          if (this.phase >= this.ratio) {
-            this.out[this.outIdx++] = this.acc / this.phase;
-            this.acc = 0;
-            this.phase = 0;
-            if (this.outIdx >= 640) {
-              const copy = this.out.slice(0);
-              this.port.postMessage(copy.buffer, [copy.buffer]);
-              this.outIdx = 0;
-            }
+        const len = ch.length;
+        if (len <= 0) return true;
+        // Exact fractional-phase linear interpolation resampler (zero pitch drift at any sample rate: 16k/22.05k/24k/44.1k/48k/88.2k/96k)
+        while (this.pos < len) {
+          const i0 = Math.floor(this.pos);
+          const i1 = i0 + 1;
+          if (i1 >= len) break;
+          const frac = this.pos - i0;
+          const s0 = i0 < 0 ? this.prev : ch[i0];
+          const s1 = i1 < 0 ? this.prev : ch[i1];
+          this.out[this.outIdx++] = s0 + (s1 - s0) * frac;
+          if (this.outIdx >= 640) {
+            const copy = this.out.slice(0);
+            this.port.postMessage(copy.buffer, [copy.buffer]);
+            this.outIdx = 0;
           }
+          this.pos += this.ratio;
         }
+        this.pos -= len;
+        this.prev = ch[len - 1];
         return true;
       }
     }
@@ -74,7 +82,8 @@
         this.writeIdx = 0;
         this.avail = 0;
         this.phase = 0;
-        this.stepRatio = 16000.0 / sampleRate;
+        this.inputRate = 16000.0;
+        this.stepRatio = this.inputRate / sampleRate;
         this.playing = false;
         this.fadeGain = 0;
         this.lastOut = 0;
@@ -86,8 +95,19 @@
             this.phase = 0; this.playing = false; this.fadeGain = 0; this.lastOut = 0;
             return;
           }
+          let buf = null;
           if (d instanceof ArrayBuffer) {
-            const pcm = new Int16Array(d);
+            buf = d;
+          } else if (d.type === 'audio' && d.pcm instanceof ArrayBuffer) {
+            buf = d.pcm;
+            const pktRate = Number(d.sampleRate);
+            if (pktRate >= 8000 && pktRate <= 192000 && pktRate !== this.inputRate) {
+              this.inputRate = pktRate;
+              this.stepRatio = pktRate / sampleRate;
+            }
+          }
+          if (buf) {
+            const pcm = new Int16Array(buf);
             const n = pcm.length;
             if (n <= 0) return;
             // Tight anti-lag cap (~360ms max @ 16kHz) so voice stays instantaneous
@@ -297,8 +317,8 @@
     let captureNode = null;
     let captureWorkletReady = false;
     let captureFallbackBuf = [];
-    let captureFallbackAcc = 0;
-    let captureFallbackPhase = 0;
+    let captureFallbackPos = 0.0;
+    let captureFallbackPrev = 0.0;
     let encState = { pred: 0, idx: 0 };
 
     // Adaptive noise gate state
@@ -575,35 +595,51 @@
     }
 
     function buildTxDspInput(ctx, sourceNode) {
-      if (!ncEnabled) return sourceNode;
+      txChainNodes = [];
+      let tail = sourceNode;
 
-      // Discord-like broadcast vocal cleanup chain:
-      // 1. 85 Hz High-Pass (removes desk bumps, AC hum, fan rumble)
-      const hpf = ctx.createBiquadFilter();
-      hpf.type = 'highpass';
-      hpf.frequency.value = 85;
-      hpf.Q.value = 0.707;
+      if (ncEnabled) {
+        // Discord-like broadcast vocal cleanup chain:
+        // 1. 85 Hz High-Pass (removes desk bumps, AC hum, fan rumble)
+        const hpf = ctx.createBiquadFilter();
+        hpf.type = 'highpass';
+        hpf.frequency.value = 85;
+        hpf.Q.value = 0.707;
 
-      // 2. Gentle 3.6 kHz vocal presence lift (cuts clearly through studio mix)
-      const presence = ctx.createBiquadFilter();
-      presence.type = 'peaking';
-      presence.frequency.value = 3600;
-      presence.Q.value = 0.9;
-      presence.gain.value = 2.5;
+        // 2. Gentle 3.6 kHz vocal presence lift (cuts clearly through studio mix)
+        const presence = ctx.createBiquadFilter();
+        presence.type = 'peaking';
+        presence.frequency.value = 3600;
+        presence.Q.value = 0.9;
+        presence.gain.value = 2.5;
 
-      // 3. Smooth broadcast compressor (levels whispers & loud laughs without distortion)
-      const comp = ctx.createDynamicsCompressor();
-      comp.threshold.value = -24;
-      comp.knee.value = 18;
-      comp.ratio.value = 4;
-      comp.attack.value = 0.005;
-      comp.release.value = 0.14;
+        // 3. Smooth broadcast compressor (levels whispers & loud laughs without distortion)
+        const comp = ctx.createDynamicsCompressor();
+        comp.threshold.value = -24;
+        comp.knee.value = 18;
+        comp.ratio.value = 4;
+        comp.attack.value = 0.005;
+        comp.release.value = 0.14;
 
-      sourceNode.connect(hpf);
-      hpf.connect(presence);
-      presence.connect(comp);
-      txChainNodes = [hpf, presence, comp];
-      return comp;
+        tail.connect(hpf);
+        hpf.connect(presence);
+        presence.connect(comp);
+        txChainNodes.push(hpf, presence, comp);
+        tail = comp;
+      }
+
+      // Always apply an anti-aliasing low-pass filter before downsampling to 16 kHz (8 kHz Nyquist)
+      if (ctx.sampleRate > 16500) {
+        const aaLpf = ctx.createBiquadFilter();
+        aaLpf.type = 'lowpass';
+        aaLpf.frequency.value = 7000;
+        aaLpf.Q.value = 0.707;
+        tail.connect(aaLpf);
+        txChainNodes.push(aaLpf);
+        tail = aaLpf;
+      }
+
+      return tail;
     }
 
     async function startTalking() {
@@ -679,7 +715,8 @@
           const node = new AudioWorkletNode(ctx, 'sunlo-voice-capture', {
             numberOfInputs: 1,
             numberOfOutputs: 1,
-            outputChannelCount: [1]
+            outputChannelCount: [1],
+            processorOptions: { inputRate: ctx.sampleRate }
           });
           node.port.onmessage = (ev) => {
             if (ev.data instanceof ArrayBuffer) handleEncodedFloatFrame(ev.data);
@@ -700,24 +737,29 @@
         const sp = ctx.createScriptProcessor(1024, 1, 1);
         const ratio = ctx.sampleRate / VOICE_RATE;
         captureFallbackBuf = [];
-        captureFallbackAcc = 0;
-        captureFallbackPhase = 0;
+        captureFallbackPos = 0.0;
+        captureFallbackPrev = 0.0;
         sp.onaudioprocess = (ev) => {
           if (!isTalking) return;
           const inp = ev.inputBuffer.getChannelData(0);
-          for (let i = 0; i < inp.length; i++) {
-            captureFallbackAcc += inp[i];
-            captureFallbackPhase += 1.0;
-            if (captureFallbackPhase >= ratio) {
-              captureFallbackBuf.push(captureFallbackAcc / captureFallbackPhase);
-              captureFallbackAcc = 0;
-              captureFallbackPhase = 0;
-              if (captureFallbackBuf.length >= VOICE_FRAME_SAMPLES) {
-                const frame = new Float32Array(captureFallbackBuf.splice(0, VOICE_FRAME_SAMPLES));
-                handleEncodedFloatFrame(frame.buffer);
-              }
+          const len = inp.length;
+          if (len <= 0) return;
+          while (captureFallbackPos < len) {
+            const i0 = Math.floor(captureFallbackPos);
+            const i1 = i0 + 1;
+            if (i1 >= len) break;
+            const frac = captureFallbackPos - i0;
+            const s0 = i0 < 0 ? captureFallbackPrev : inp[i0];
+            const s1 = i1 < 0 ? captureFallbackPrev : inp[i1];
+            captureFallbackBuf.push(s0 + (s1 - s0) * frac);
+            if (captureFallbackBuf.length >= VOICE_FRAME_SAMPLES) {
+              const frame = new Float32Array(captureFallbackBuf.splice(0, VOICE_FRAME_SAMPLES));
+              handleEncodedFloatFrame(frame.buffer);
             }
+            captureFallbackPos += ratio;
           }
+          captureFallbackPos -= len;
+          captureFallbackPrev = inp[len - 1];
         };
         const silentSink = ctx.createGain();
         silentSink.gain.value = 0;
@@ -742,6 +784,12 @@
       if (micStream) {
         try { micStream.getTracks().forEach((t) => t.stop()); } catch (_) {}
         micStream = null;
+      }
+      if (captureCtx) {
+        const oldCtx = captureCtx;
+        captureCtx = null;
+        captureWorkletReady = false;
+        try { oldCtx.close().catch(() => {}); } catch (_) {}
       }
       if (wasTalking) sendVoiceState(false);
       updateUiState();
@@ -840,7 +888,10 @@
 
       if (rxWorkletReady && rxWorkletNode) {
         try {
-          rxWorkletNode.port.postMessage(decoded.pcm.buffer, [decoded.pcm.buffer]);
+          rxWorkletNode.port.postMessage(
+            { type: 'audio', pcm: decoded.pcm.buffer, sampleRate: decoded.sampleRate },
+            [decoded.pcm.buffer]
+          );
         } catch (_) {}
         return true;
       }
