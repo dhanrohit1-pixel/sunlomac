@@ -66,10 +66,31 @@ function createSession(id) {
       trackName: 'MASTER BUS // MIXDOWN', bpm: 0.0, timeSig: '4/4', key: 'NO INPUT', timecode: '00:00', isPlaying: false
     },
     listeners: new Set(),
+    nextSpeakerId: 2,
     disconnectGraceTimer: null
   };
   sessions.set(id, s);
   return s;
+}
+
+function allocSpeakerId(session) {
+  const used = new Set();
+  used.add(1); // Reserve 1 for host uplink
+  for (const c of session.listeners) {
+    if (c.speakerId) used.add(c.speakerId);
+  }
+  for (let i = 0; i < 253; i++) {
+    const candidate = session.nextSpeakerId;
+    session.nextSpeakerId = (candidate >= 254) ? 2 : candidate + 1;
+    if (!used.has(candidate)) return candidate;
+  }
+  return 2 + Math.floor(Math.random() * 253);
+}
+
+function stampVoiceSpeakerId(buf, speakerId) {
+  const out = Buffer.from(buf);
+  out[9] = speakerId & 0xFF;
+  return out;
 }
 
 function getOrCreateSession(id) {
@@ -295,11 +316,12 @@ wss.on('connection', (ws, req) => {
         if (!isOpus && !isAdpcm && !isVoice) return;
 
         // Route Opus/ADPCM/Voice only to listeners expecting that stream (zero wasted bandwidth!)
+        const voiceOut = isVoice ? stampVoiceSpeakerId(msg, msg[9] || 1) : msg;
         for (const c of session.listeners) {
           if (c.readyState !== 1) { session.listeners.delete(c); continue; }
           if (isVoice) {
-            if (c.bufferedAmount > 24 * 1024) continue;
-            try { c.send(msg, { binary: true }); } catch (_) {}
+            if (c.bufferedAmount > 96 * 1024) continue;
+            try { c.send(voiceOut, { binary: true }); } catch (_) {}
           } else if (isOpus) {
             if (c.transport !== 'ws_opus') continue;
             if (c.bufferedAmount > 80 * 1024) continue;
@@ -354,7 +376,9 @@ wss.on('connection', (ws, req) => {
           if (data.type === 'param_change' && data.id && Object.prototype.hasOwnProperty.call(session.controlState, data.id)) {
             session.controlState[data.id] = data.value;
           }
-          const out = msg.toString();
+          const out = data.type === 'voice_state'
+            ? JSON.stringify({ ...data, speakerId: Number(data.speakerId) || 1 })
+            : msg.toString();
           for (const c of session.listeners) {
             if (c.readyState === 1) { try { c.send(out); } catch (_) {} }
           }
@@ -388,6 +412,7 @@ wss.on('connection', (ws, req) => {
   const reqTransport = url.searchParams.get('transport') || '';
   ws.transport = (reqTransport === 'ws_adpcm' || !session.opusAvailable) ? 'ws_adpcm' : 'ws_opus';
   ws.requestedTier = url.searchParams.get('tier') || session.tier || 'realtime';
+  ws.speakerId = allocSpeakerId(session);
   ws.session = session;
   session.lastActivity = Date.now();
   session.listeners.add(ws);
@@ -420,14 +445,15 @@ wss.on('connection', (ws, req) => {
     ws.isAlive = true;
     session.lastActivity = Date.now();
     if (isBinary) {
-      // Forward listener two-way Talkback voice packets ("SUNLOVOI") up to host & peer listeners
+      // Forward listener two-way Talkback voice packets ("SUNLOVOI") with unique speakerId stamped into byte 9
       if (Buffer.isBuffer(msg) && msg.length >= 18 && msg.length <= 4096 && msg.subarray(0, 8).equals(WS_MAGIC_VOICE)) {
-        if (session.uplink && session.uplink.readyState === 1 && session.uplink.bufferedAmount < 24 * 1024) {
-          try { session.uplink.send(msg, { binary: true }); } catch (_) {}
+        const stamped = stampVoiceSpeakerId(msg, ws.speakerId || msg[9] || 2);
+        if (session.uplink && session.uplink.readyState === 1 && session.uplink.bufferedAmount < 96 * 1024) {
+          try { session.uplink.send(stamped, { binary: true }); } catch (_) {}
         }
         for (const peer of session.listeners) {
-          if (peer !== ws && peer.readyState === 1 && peer.bufferedAmount < 24 * 1024) {
-            try { peer.send(msg, { binary: true }); } catch (_) {}
+          if (peer !== ws && peer.readyState === 1 && peer.bufferedAmount < 96 * 1024) {
+            try { peer.send(stamped, { binary: true }); } catch (_) {}
           }
         }
       }
@@ -461,7 +487,13 @@ wss.on('connection', (ws, req) => {
           notifyUplinkListenerStats(session);
         }
       } else if (data.type === 'voice_state') {
-        const vs = JSON.stringify({ type: 'voice_state', sessionId: session.id, active: Boolean(data.active), sender: 'listener' });
+        const vs = JSON.stringify({
+          type: 'voice_state',
+          sessionId: session.id,
+          active: Boolean(data.active),
+          sender: 'listener',
+          speakerId: ws.speakerId || Number(data.speakerId) || 2
+        });
         if (session.uplink && session.uplink.readyState === 1) { try { session.uplink.send(vs); } catch (_) {} }
         for (const peer of session.listeners) {
           if (peer !== ws && peer.readyState === 1) { try { peer.send(vs); } catch (_) {} }
