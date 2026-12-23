@@ -1,0 +1,42 @@
+==============================================================================
+  SUN LO (Model ST-1) — Bef Special Edition (macOS, v3.2.0)
+  Universal 2 (Apple Silicon M5 / M5 Pro / M4 / M3 / M2 / M1 + Intel)
+==============================================================================
+
+HOW TO BUILD THE DOUBLE-CLICK .pkg INSTALLER
+------------------------------------------------------------------------------
+
+OPTION 1 (EASIEST — No Mac needed! Uses GitHub Actions)
+1. Go to your GitHub repo: https://github.com/dhanrohit1-pixel/sunlomac
+2. Click the "Actions" tab.
+3. Click "Build SUN LO Bef Special Edition (.pkg)" on the left.
+4. Click "Run workflow", select branch: "bef-special-edition"
+   (keep runner: macos-15-intel for fastest builds — it still compiles a
+   full Universal 2 arm64 + x86_64 binary that runs natively on M5 MacBook Pro!).
+5. Wait ~12–15 minutes, then download:
+      SUN_LO_Bef_Special_Edition_macOS_Installer.pkg
+6. Send that single .pkg file to your friend!
+   On macOS Sequoia / Tahoe (if unsigned): right-click the .pkg > Open > Open
+   (or System Settings > Privacy & Security > "Open Anyway").
+
+OPTION 2 (Build directly on a Mac — e.g. M5 MacBook Pro)
+1. Unzip this folder on the Mac.
+2. Make sure Xcode Command Line Tools + CMake + Node.js are installed:
+      xcode-select --install
+      brew install cmake node
+3. Open Terminal inside this folder and run:
+      chmod +x macos/build_macos_pkg.sh
+      bash macos/build_macos_pkg.sh
+4. Your finished double-click installer will appear at:
+      dist/SUN_LO_Bef_Special_Edition_macOS_Installer.pkg
+
+What gets installed:
+  • /Library/Audio/Plug-Ins/VST3/SUN LO Bef Edition.vst3
+  • /Library/Audio/Plug-Ins/Components/SUN LO Bef Edition.component
+  • /Applications/SUN LO Bef Edition.app
+  • /Library/Application Support/SUN LO Bef Edition/server/
+    (Includes Node.js, cloudflared, ffmpeg with libopus 128k/256k/320k)
+
+Unique Plugin ID: Bef1 (AU: aufx Bef1 SnLo) — installs cleanly alongside
+the standard SUN LO plugin without overwriting it!
+==============================================================================

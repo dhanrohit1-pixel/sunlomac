@@ -17,11 +17,11 @@ STAGE_DIR="$ROOT_DIR/dist/pkg-stage"
 SCRIPTS_DIR="$ROOT_DIR/dist/pkg-scripts"
 RES_DIR="$ROOT_DIR/dist/pkg-resources"
 OUT_DIR="$ROOT_DIR/dist"
-COMPONENT_PKG="$OUT_DIR/SUN_LO_Component.pkg"
-FINAL_PKG="$OUT_DIR/SUN_LO_macOS_Installer.pkg"
+COMPONENT_PKG="$OUT_DIR/SUN_LO_Bef_Component.pkg"
+FINAL_PKG="$OUT_DIR/SUN_LO_Bef_Special_Edition_macOS_Installer.pkg"
 VERSION="3.2.0"
 
-echo "=== Building SUN LO Universal macOS Installer (.pkg) v$VERSION ==="
+echo "=== Building SUN LO — Bef Special Edition Universal macOS Installer (.pkg) v$VERSION ==="
 
 rm -rf "$STAGE_DIR" "$SCRIPTS_DIR" "$RES_DIR" "$COMPONENT_PKG" "$FINAL_PKG"
 mkdir -p "$BUILD_DIR" "$OUT_DIR" "$SCRIPTS_DIR" "$RES_DIR"
@@ -54,9 +54,9 @@ find_bundle() {
     find "$BUILD_DIR/cmake/plugin" -maxdepth 6 -name "$1" -type d | head -n 1
 }
 
-VST3_SRC="$(find_bundle "SUN LO.vst3")"
-AU_SRC="$(find_bundle "SUN LO.component")"
-APP_SRC="$(find_bundle "SUN LO.app")"
+VST3_SRC="$(find_bundle "SUN LO Bef Edition.vst3")"
+AU_SRC="$(find_bundle "SUN LO Bef Edition.component")"
+APP_SRC="$(find_bundle "SUN LO Bef Edition.app")"
 
 if [ ! -d "$VST3_SRC" ] || [ ! -d "$AU_SRC" ] || [ ! -d "$APP_SRC" ]; then
     echo "ERROR: Missing expected built bundle(s)."
@@ -65,7 +65,7 @@ fi
 
 # 3. Stage payload (/Library/Audio/Plug-Ins/{VST3,Components}, /Applications, /Library/Application Support/SUN LO/server)
 echo "[3/5] Staging bundles & dual-arch Node.js / cloudflared runtime..."
-STAGE_SVR="$STAGE_DIR/Library/Application Support/SUN LO/server"
+STAGE_SVR="$STAGE_DIR/Library/Application Support/SUN LO Bef Edition/server"
 mkdir -p \
     "$STAGE_DIR/Library/Audio/Plug-Ins/VST3" \
     "$STAGE_DIR/Library/Audio/Plug-Ins/Components" \
@@ -81,12 +81,12 @@ sign_clean_bundle() {
     xattr -cr "$dst" 2>/dev/null || true
     codesign --force --deep --sign - "$dst"
     codesign --verify --deep --strict --verbose=2 "$dst"
-    echo "  Verified: $dst ($(lipo -info "$dst/Contents/MacOS/SUN LO"))"
+    echo "  Verified: $dst ($(lipo -info "$dst/Contents/MacOS/SUN LO Bef Edition"))"
 }
 
-sign_clean_bundle "$VST3_SRC" "$STAGE_DIR/Library/Audio/Plug-Ins/VST3/SUN LO.vst3"
-sign_clean_bundle "$AU_SRC" "$STAGE_DIR/Library/Audio/Plug-Ins/Components/SUN LO.component"
-sign_clean_bundle "$APP_SRC" "$STAGE_DIR/Applications/SUN LO.app"
+sign_clean_bundle "$VST3_SRC" "$STAGE_DIR/Library/Audio/Plug-Ins/VST3/SUN LO Bef Edition.vst3"
+sign_clean_bundle "$AU_SRC" "$STAGE_DIR/Library/Audio/Plug-Ins/Components/SUN LO Bef Edition.component"
+sign_clean_bundle "$APP_SRC" "$STAGE_DIR/Applications/SUN LO Bef Edition.app"
 
 # Copy pure JS server files (exclude Windows .exe, .env secrets, logs & stale tunnel URLs)
 rsync -a \
@@ -170,7 +170,7 @@ fetch_ffmpeg_arch "x64"
 # 4. Create postinstall script (picks native node/cloudflared, trims unused arch, clears quarantine, resets AU cache)
 cat > "$SCRIPTS_DIR/postinstall" << 'EOF'
 #!/bin/bash
-SVR_DIR="/Library/Application Support/SUN LO/server"
+SVR_DIR="/Library/Application Support/SUN LO Bef Edition/server"
 SVR_BIN="$SVR_DIR/bin"
 HW_ARM64="$(sysctl -n hw.optional.arm64 2>/dev/null || echo 0)"
 UNAME_ARCH="$(uname -m)"
@@ -192,20 +192,20 @@ chmod +x "$SVR_BIN/node" "$SVR_BIN/cloudflared" "$SVR_BIN/ffmpeg" 2>/dev/null ||
 chmod -R a+rX "$SVR_DIR" 2>/dev/null || true
 
 for BUNDLE in \
-    "/Library/Audio/Plug-Ins/VST3/SUN LO.vst3" \
-    "/Library/Audio/Plug-Ins/Components/SUN LO.component" \
-    "/Applications/SUN LO.app"; do
+    "/Library/Audio/Plug-Ins/VST3/SUN LO Bef Edition.vst3" \
+    "/Library/Audio/Plug-Ins/Components/SUN LO Bef Edition.component" \
+    "/Applications/SUN LO Bef Edition.app"; do
     if [ -d "$BUNDLE" ]; then
         xattr -cr "$BUNDLE" 2>/dev/null || true
         chmod -R a+rX "$BUNDLE" 2>/dev/null || true
         touch "$BUNDLE" 2>/dev/null || true
     fi
 done
-xattr -cr "/Library/Application Support/SUN LO" 2>/dev/null || true
+xattr -cr "/Library/Application Support/SUN LO Bef Edition" 2>/dev/null || true
 
-# Stop any old background server/tunnel daemon from a previous install so v2.2.0 takes over immediately
+# Stop any old background server/tunnel daemon from a previous install so v3.2.0 takes over immediately
+pkill -f 'SUN LO Bef Edition/server/server.js' 2>/dev/null || true
 pkill -f 'SUN LO/server/server.js' 2>/dev/null || true
-pkill -f 'server/server.js' 2>/dev/null || true
 pkill -f 'cloudflared.*127\.0\.0\.1:3000' 2>/dev/null || true
 sleep 1
 
@@ -217,28 +217,28 @@ chmod +x "$SCRIPTS_DIR/postinstall"
 
 # 5. Friendly macOS Installer.app wizard screens (Welcome + Conclusion)
 cat > "$RES_DIR/Welcome.txt" << 'EOF'
-Welcome to SUN LO (Model ST-1) — Studio Master Broadcaster
+Welcome to SUN LO (Model ST-1) — Bef Special Edition
 
-This installer sets up everything automatically in one click — no Terminal commands or developer tools needed.
+This custom floral brushed-aluminum edition installs everything automatically in one click — no Terminal commands or developer tools needed.
 
 Included in this installation:
-• VST3 Plugin (/Library/Audio/Plug-Ins/VST3/SUN LO.vst3)
-• Audio Unit Plugin (/Library/Audio/Plug-Ins/Components/SUN LO.component)
-• Standalone App (/Applications/SUN LO.app)
-• Local Audio Streaming Engine + Global Link Tunnel
+• VST3 Plugin (/Library/Audio/Plug-Ins/VST3/SUN LO Bef Edition.vst3)
+• Audio Unit Plugin (/Library/Audio/Plug-Ins/Components/SUN LO Bef Edition.component)
+• Standalone App (/Applications/SUN LO Bef Edition.app)
+• Studio 256k/320k Opus Audio Engine + Global Link Tunnel + Two-Way Talkback
 
-Works natively on Apple Silicon (M1, M2, M3, M4, M5) and Intel Macs (Universal 2).
+Optimized for Apple Silicon (M5, M5 Pro, M4, M3, M2, M1) and Intel Macs (Universal 2).
 EOF
 
 cat > "$RES_DIR/Conclusion.txt" << 'EOF'
-SUN LO (Model ST-1) is installed and ready!
+SUN LO — Bef Special Edition is installed and ready!
 
-Where to find SUN LO in your DAW:
-• Ableton Live: Open Settings / Preferences > Plug-Ins, make sure "Use Audio Units v2" and "Use VST3 Plug-In System Folders" are ON, then hold Option and click "Rescan". Find SUN LO under VST3 > Sun Lo or Audio Units > Sun Lo.
-• Logic Pro: Audio FX > AU Plugins > Sun Lo > SUN LO > Stereo.
+Where to find it in your DAW:
+• Ableton Live: Preferences > Plug-Ins > Rescan (hold Option). Look under VST3 > Sun Lo or Audio Units > Sun Lo > SUN LO Bef Edition.
+• Logic Pro: Audio FX > AU Plugins > Sun Lo > SUN LO Bef Edition > Stereo.
 • FL Studio Mac: Options > Manage Plugins > Find Installed Plugins.
-• Studio One: Effects > Sun Lo > SUN LO.
-• Standalone App: Open "SUN LO" from your Applications folder.
+• Studio One: Effects > Sun Lo > SUN LO Bef Edition.
+• Standalone App: Open "SUN LO Bef Edition" from your Applications folder.
 
 Restart your DAW if it was open during installation.
 EOF
@@ -246,29 +246,29 @@ EOF
 cat > "$RES_DIR/distribution.xml" << EOF
 <?xml version="1.0" encoding="utf-8"?>
 <installer-gui-script minSpecVersion="2">
-    <title>SUN LO (Model ST-1)</title>
+    <title>SUN LO — Bef Special Edition</title>
     <options customize="never" require-scripts="false" hostArchitectures="arm64,x86_64"/>
     <welcome file="Welcome.txt" mime-type="text/plain"/>
     <conclusion file="Conclusion.txt" mime-type="text/plain"/>
     <domains enable_localSystem="true"/>
     <choices-outline>
         <line choice="default">
-            <line choice="com.sunlo.st1.pkg"/>
+            <line choice="com.sunlo.befedition.pkg"/>
         </line>
     </choices-outline>
     <choice id="default"/>
-    <choice id="com.sunlo.st1.pkg" visible="false">
-        <pkg-ref id="com.sunlo.st1.pkg"/>
+    <choice id="com.sunlo.befedition.pkg" visible="false">
+        <pkg-ref id="com.sunlo.befedition.pkg"/>
     </choice>
-    <pkg-ref id="com.sunlo.st1.pkg" version="$VERSION" onConclusion="none">SUN_LO_Component.pkg</pkg-ref>
+    <pkg-ref id="com.sunlo.befedition.pkg" version="$VERSION" onConclusion="none">SUN_LO_Bef_Component.pkg</pkg-ref>
 </installer-gui-script>
 EOF
 
-echo "[4/5] Building SUN_LO_macOS_Installer.pkg wizard..."
+echo "[4/5] Building SUN_LO_Bef_Special_Edition_macOS_Installer.pkg wizard..."
 pkgbuild \
     --root "$STAGE_DIR" \
     --scripts "$SCRIPTS_DIR" \
-    --identifier "com.sunlo.st1.pkg" \
+    --identifier "com.sunlo.befedition.pkg" \
     --version "$VERSION" \
     --install-location "/" \
     "$COMPONENT_PKG"
@@ -301,13 +301,13 @@ if [ -n "${DEVELOPER_ID_INSTALLER:-}" ] && [ -n "${APPLE_ID:-}" ] && [ -n "${APP
     xcrun stapler staple "$FINAL_PKG"
 fi
 
-echo "[5/5] Building SUN_LO_macOS_Prebuilt.zip fallback..."
-PRE_ZIP_DIR="$OUT_DIR/SUN_LO_macOS_Prebuilt"
+echo "[5/5] Building SUN_LO_Bef_Special_Edition_macOS_Prebuilt.zip fallback..."
+PRE_ZIP_DIR="$OUT_DIR/SUN_LO_Bef_Special_Edition_macOS_Prebuilt"
 rm -rf "$PRE_ZIP_DIR"
 mkdir -p "$PRE_ZIP_DIR/prebuilt" "$PRE_ZIP_DIR/macos"
-ditto "$STAGE_DIR/Library/Audio/Plug-Ins/VST3/SUN LO.vst3" "$PRE_ZIP_DIR/prebuilt/SUN LO.vst3"
-ditto "$STAGE_DIR/Library/Audio/Plug-Ins/Components/SUN LO.component" "$PRE_ZIP_DIR/prebuilt/SUN LO.component"
-ditto "$STAGE_DIR/Applications/SUN LO.app" "$PRE_ZIP_DIR/prebuilt/SUN LO.app"
+ditto "$STAGE_DIR/Library/Audio/Plug-Ins/VST3/SUN LO Bef Edition.vst3" "$PRE_ZIP_DIR/prebuilt/SUN LO Bef Edition.vst3"
+ditto "$STAGE_DIR/Library/Audio/Plug-Ins/Components/SUN LO Bef Edition.component" "$PRE_ZIP_DIR/prebuilt/SUN LO Bef Edition.component"
+ditto "$STAGE_DIR/Applications/SUN LO Bef Edition.app" "$PRE_ZIP_DIR/prebuilt/SUN LO Bef Edition.app"
 rsync -a \
     --exclude 'bin/node-*' \
     --exclude 'bin/cloudflared-*' \
@@ -317,11 +317,8 @@ rsync -a \
     --exclude 'public_tunnel_url.txt' \
     "$STAGE_SVR/" "$PRE_ZIP_DIR/server/"
 cp "$ROOT_DIR/CMakeLists.txt" "$PRE_ZIP_DIR/CMakeLists.txt"
-cp "$ROOT_DIR/macos/build_macos.sh" "$PRE_ZIP_DIR/macos/build_macos.sh"
-cp "$ROOT_DIR/macos/INSTALL_MAC.command" "$PRE_ZIP_DIR/INSTALL_MAC.command"
-cp "$ROOT_DIR/macos/HOW_TO_INSTALL_MAC.txt" "$PRE_ZIP_DIR/HOW_TO_INSTALL_MAC.txt"
-chmod +x "$PRE_ZIP_DIR/macos/build_macos.sh" "$PRE_ZIP_DIR/INSTALL_MAC.command"
-(cd "$OUT_DIR" && ditto -c -k --sequesterRsrc --keepParent "SUN_LO_macOS_Prebuilt" "SUN_LO_macOS_Prebuilt.zip")
+cp "$ROOT_DIR/HOW_TO_BUILD_MAC_INSTALLER.txt" "$PRE_ZIP_DIR/HOW_TO_BUILD_MAC_INSTALLER.txt" 2>/dev/null || true
+(cd "$OUT_DIR" && ditto -c -k --sequesterRsrc --keepParent "SUN_LO_Bef_Special_Edition_macOS_Prebuilt" "SUN_LO_Bef_Special_Edition_macOS_Prebuilt.zip")
 
 echo "=== DONE ==="
-ls -lh "$FINAL_PKG" "$OUT_DIR/SUN_LO_macOS_Prebuilt.zip"
+ls -lh "$FINAL_PKG" "$OUT_DIR/SUN_LO_Bef_Special_Edition_macOS_Prebuilt.zip"

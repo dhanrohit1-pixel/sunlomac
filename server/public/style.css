@@ -2591,3 +2591,249 @@ body.plugin-host .top-bar-center {
   color: #f8fafc;
   box-shadow: 0 0 10px rgba(239, 68, 68, 0.4);
 }
+
+
+/* ==========================================================================
+   BEF SPECIAL EDITION — Boutique Lavender Floral Theme
+   Inspired by Neural DSP Archetype: Mateus Asato & soft lilac wildflowers
+   Keeps full brushed aluminum finish & exact hardware layout intact!
+   ========================================================================== */
+
+body.bef-special-edition:not(.plugin-host) {
+  background-color: #24192e;
+  background-image:
+    radial-gradient(ellipse at 50% 45%, rgba(214, 189, 232, 0.20) 0%, rgba(36, 24, 48, 0.62) 100%),
+    url('bef_floral_bg.jpg');
+  background-size: cover;
+  background-position: center;
+  background-attachment: fixed;
+}
+
+body.bef-special-edition:not(.plugin-host) .console-chassis {
+  border-color: rgba(216, 184, 235, 0.55);
+  box-shadow:
+    0 26px 70px rgba(20, 10, 32, 0.78),
+    0 4px 16px rgba(48, 22, 68, 0.55),
+    0 0 0 1px rgba(246, 210, 234, 0.28),
+    inset 0 1px 1px rgba(255, 242, 250, 0.35);
+}
+
+/* Deep twilight plum-slate top & bottom bezel harmonizing with pink/lavender flowers */
+body.bef-special-edition .console-top-bar {
+  background: linear-gradient(180deg, #322443 0%, #1d1429 100%);
+  border-bottom: 1.5px solid rgba(214, 180, 232, 0.42);
+  box-shadow: 0 3px 12px rgba(24, 10, 38, 0.55);
+}
+
+body.bef-special-edition .console-footer {
+  background: linear-gradient(180deg, #21172f 0%, #140e1d 100%);
+  border-top: 1.5px solid rgba(214, 180, 232, 0.32);
+}
+
+/* Lush lavender & wildflower floral backdrop peeking around & framing the 3 metal bays */
+body.bef-special-edition .console-modules-container {
+  position: relative;
+  background-color: #c6b6d8;
+  background-image:
+    linear-gradient(180deg, rgba(46, 28, 66, 0.26) 0%, rgba(196, 174, 220, 0.14) 50%, rgba(42, 24, 60, 0.32) 100%),
+    url('bef_floral_bg.jpg');
+  background-size: cover;
+  background-position: center;
+  padding: 10px 14px;
+  gap: 10px;
+}
+
+/* Keep authentic brushed aluminum finish intact + delicate Mateus Asato floral edge art */
+body.bef-special-edition .console-module.module-brushed-metal {
+  background-color: #d6d0dc;
+  background-image:
+    repeating-linear-gradient(180deg, rgba(255,255,255,0.08) 0px, rgba(255,255,255,0.08) 1px, transparent 1px, transparent 10px),
+    linear-gradient(180deg, rgba(255,250,255,0.34) 0%, rgba(242,232,248,0.12) 22%, rgba(84,56,104,0.05) 75%, rgba(48,30,64,0.20) 100%),
+    linear-gradient(90deg, rgba(255,248,255,0) 0%, rgba(255,248,255,0.16) 28%, rgba(255,252,255,0.28) 45%, rgba(255,248,255,0.10) 62%, rgba(255,248,255,0) 100%),
+    url('brushed_metal.jpg');
+  border: 1.5px solid rgba(206, 184, 222, 0.92);
+  box-shadow:
+    inset 0 1.5px 0.5px rgba(255, 248, 255, 0.92),
+    inset 0 -1.5px 1px rgba(58, 38, 76, 0.35),
+    0 6px 18px rgba(32, 16, 48, 0.42);
+}
+
+/* Soft botanical wildflowers blooming delicately along the edges of each brushed metal panel */
+body.bef-special-edition .console-module.module-brushed-metal::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: url('bef_floral_bg.jpg');
+  background-size: cover;
+  background-position: center;
+  opacity: 0.58;
+  mix-blend-mode: multiply;
+  pointer-events: none;
+  z-index: 0;
+  -webkit-mask-image: radial-gradient(ellipse 62% 68% at 50% 48%, rgba(0,0,0,0.05) 0%, rgba(0,0,0,0.22) 50%, rgba(0,0,0,0.78) 84%, rgba(0,0,0,1.0) 100%);
+  mask-image: radial-gradient(ellipse 62% 68% at 50% 48%, rgba(0,0,0,0.05) 0%, rgba(0,0,0,0.22) 50%, rgba(0,0,0,0.78) 84%, rgba(0,0,0,1.0) 100%);
+}
+
+/* Subtle pearlescent rose-lavender specular vignette over the panel edge */
+body.bef-special-edition .console-module.module-brushed-metal::after {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background: linear-gradient(135deg, rgba(244, 210, 232, 0.12) 0%, transparent 45%, rgba(190, 160, 224, 0.14) 100%);
+  pointer-events: none;
+  z-index: 1;
+}
+
+/* Keep all controls, text, meters & screws crisp above the botanical edge layer */
+body.bef-special-edition .console-module.module-brushed-metal > *:not(.panel-screw) {
+  position: relative;
+  z-index: 2;
+}
+body.bef-special-edition .console-module.module-brushed-metal > .panel-screw {
+  z-index: 3;
+}
+
+/* Harmonized module heading underline */
+body.bef-special-edition .module-title-header {
+  border-bottom-color: rgba(122, 82, 148, 0.25);
+}
+body.bef-special-edition .module-heading {
+  color: #21152c;
+  text-shadow: 0 1px 0 rgba(255, 248, 255, 0.9);
+}
+
+/* Subtle rose-lavender touch on the left etched stamp plate */
+body.bef-special-edition .hand-etched-stamp-plate {
+  background: linear-gradient(180deg, #c6bdcf 0%, #dcd4e3 42%, #bfb4ca 100%);
+  border-color: #8f7b9e;
+  box-shadow:
+    inset 0 2px 4px rgba(48, 28, 66, 0.30),
+    inset 0 -1px 2px rgba(255, 248, 255, 0.85),
+    0 1px 2px rgba(255, 246, 255, 0.65);
+  margin-bottom: 5px;
+  padding: 4px 8px;
+}
+
+.bef-stamp-signature {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 5px;
+  margin-top: 1px;
+  padding: 0 8px;
+  border-top: 1px solid rgba(138, 92, 148, 0.28);
+}
+.bef-stamp-script {
+  font-family: 'Allura', 'Snell Roundhand', 'Zapfino', 'Brush Script MT', 'Segoe Script', cursive;
+  font-size: 16px;
+  line-height: 1.05;
+  color: #6b2f6c;
+  text-shadow: 0 1px 0 rgba(255, 246, 255, 0.8);
+}
+.bef-stamp-tag {
+  font-family: 'Cormorant Garamond', Georgia, serif;
+  font-style: italic;
+  font-weight: 600;
+  font-size: 9.5px;
+  letter-spacing: 0.14em;
+  text-transform: uppercase;
+  color: #5b436e;
+}
+
+/* Signature-Script "Bef Special Edition" Emblem (Top Center Bezel) */
+.bef-rx-center-group {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.bef-emblem-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  padding: 2px 14px 3px 14px;
+  background: linear-gradient(180deg, rgba(58, 38, 78, 0.88) 0%, rgba(28, 18, 40, 0.94) 100%);
+  border: 1px solid rgba(232, 196, 224, 0.48);
+  border-radius: 6px;
+  box-shadow:
+    inset 0 1px 0 rgba(255, 232, 246, 0.24),
+    0 2px 10px rgba(24, 8, 38, 0.55);
+}
+.bef-emblem-badge.compact {
+  padding: 2px 10px;
+  gap: 7px;
+}
+
+.bef-blossom-icon {
+  width: 17px;
+  height: 17px;
+  flex-shrink: 0;
+  filter: drop-shadow(0 0 4px rgba(240, 168, 207, 0.45));
+}
+.bef-emblem-badge.compact .bef-blossom-icon {
+  width: 14px;
+  height: 14px;
+}
+
+.bef-emblem-text {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  line-height: 1;
+}
+
+.bef-emblem-main-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+
+.bef-sig-script {
+  font-family: 'Allura', 'Snell Roundhand', 'Zapfino', 'Brush Script MT', 'Segoe Script', cursive;
+  font-size: 27px;
+  font-weight: 400;
+  line-height: 0.85;
+  padding: 1px 2px 0 1px;
+  background: linear-gradient(180deg, #fff3e6 0%, #f5cce0 58%, #d8a7ea 100%);
+  -webkit-background-clip: text;
+  background-clip: text;
+  color: transparent;
+  filter: drop-shadow(0 1px 4px rgba(238, 174, 214, 0.35));
+}
+.bef-emblem-badge.compact .bef-sig-script {
+  font-size: 22px;
+}
+
+.bef-emblem-divider {
+  width: 1px;
+  height: 14px;
+  background: linear-gradient(180deg, transparent, rgba(240, 204, 224, 0.7), transparent);
+}
+
+.bef-edition-sub {
+  font-family: 'Cormorant Garamond', 'Barlow Condensed', Georgia, serif;
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.22em;
+  color: #f3e2f5;
+  text-transform: uppercase;
+  white-space: nowrap;
+}
+.bef-emblem-badge.compact .bef-edition-sub {
+  font-size: 9.5px;
+  letter-spacing: 0.16em;
+}
+
+.bef-flourish-svg {
+  width: 132px;
+  height: 6px;
+  margin-top: -1px;
+  opacity: 0.88;
+}
+
+/* Soft rose-gold tint on the top-bar right pill border */
+body.bef-special-edition .live-status-pill {
+  border-color: rgba(214, 180, 232, 0.35);
+}
+body.bef-special-edition .sample-rate-tag {
+  color: #cdb8dc;
+}

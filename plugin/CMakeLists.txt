@@ -24,29 +24,29 @@ if (WIN32)
     set(EXTRA_PLUGIN_ARGS NEEDS_WEBVIEW2 TRUE)
 endif()
 
-set(SUNLO_PLUGIN_CODE SnLo)
+set(SUNLO_PLUGIN_CODE BeF1)
 if (APPLE)
-    set(SUNLO_PLUGIN_CODE St1a)
+    set(SUNLO_PLUGIN_CODE Bef1)
 endif()
 
 # Declare VST3, AU (macOS Logic Pro), and Standalone
 juce_add_plugin(MasterStreamer
     COMPANY_NAME "Sun Lo"
-    BUNDLE_ID "com.sunlo.st1"
+    BUNDLE_ID "com.sunlo.befedition"
     IS_SYNTH FALSE
     NEEDS_MIDI_INPUT FALSE
     NEEDS_MIDI_OUTPUT FALSE
     IS_MIDI_EFFECT FALSE
     EDITOR_WANTS_KEYBOARD_FOCUS FALSE
     MICROPHONE_PERMISSION_ENABLED TRUE
-    MICROPHONE_PERMISSION_TEXT "SUN LO needs microphone access for studio Talkback / Voice Chat."
+    MICROPHONE_PERMISSION_TEXT "SUN LO Bef Edition needs microphone access for studio Talkback / Voice Chat."
     ${EXTRA_PLUGIN_ARGS}
     AU_MAIN_TYPE kAudioUnitType_Effect
     VST3_CATEGORIES Fx
     PLUGIN_MANUFACTURER_CODE SnLo
     PLUGIN_CODE ${SUNLO_PLUGIN_CODE}
     FORMATS VST3 AU Standalone
-    PRODUCT_NAME "SUN LO"
+    PRODUCT_NAME "SUN LO Bef Edition"
 )
 
 target_sources(MasterStreamer PRIVATE

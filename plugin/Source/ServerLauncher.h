@@ -54,6 +54,13 @@ namespace SunLoServerLauncher
         if (f.existsAsFile()) return f;
 
         f = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
+                  .getChildFile ("Application Support/SUN LO Bef Edition/server/server.js");
+        if (f.existsAsFile()) return f;
+
+        f = juce::File ("/Library/Application Support/SUN LO Bef Edition/server/server.js");
+        if (f.existsAsFile()) return f;
+
+        f = juce::File::getSpecialLocation (juce::File::userApplicationDataDirectory)
                   .getChildFile ("Application Support/SUN LO/server/server.js");
         if (f.existsAsFile()) return f;
 
