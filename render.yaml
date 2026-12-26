@@ -14,3 +14,7 @@ services:
         value: "200"
       - key: RELAY_SECRET
         value: ""
+      - key: CF_TURN_KEY_ID
+        sync: false
+      - key: CF_TURN_API_TOKEN
+        sync: false

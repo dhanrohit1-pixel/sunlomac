@@ -17,7 +17,7 @@
   'use strict';
 
   const VOICE_RATE = 16000;
-  const VOICE_FRAME_SAMPLES = 640; // 40 ms @ 16 kHz (25 pkt/s, 337 B/pkt = ~67 kbps)
+  const VOICE_FRAME_SAMPLES = 320; // 20 ms @ 16 kHz (50 pkt/s, 177 B/pkt = ~71 kbps — half the capture latency!)
   const STORAGE_KEY_INPUT = 'sunlo_voice_input_id';
   const STORAGE_KEY_MODE = 'sunlo_voice_mode';
   const STORAGE_KEY_NC = 'sunlo_voice_nc';
@@ -60,7 +60,7 @@
         this.ratio = inRate / this.targetRate;
         this.pos = 0.0;
         this.prev = 0.0;
-        this.out = new Float32Array(640);
+        this.out = new Float32Array(320);
         this.outIdx = 0;
       }
       process(inputs) {
@@ -78,7 +78,7 @@
           const s0 = i0 < 0 ? this.prev : ch[i0];
           const s1 = i1 < 0 ? this.prev : ch[i1];
           this.out[this.outIdx++] = s0 + (s1 - s0) * frac;
-          if (this.outIdx >= 640) {
+          if (this.outIdx >= 320) {
             const copy = this.out.slice(0);
             this.port.postMessage(copy.buffer, [copy.buffer]);
             this.outIdx = 0;
@@ -99,9 +99,9 @@
       constructor() {
         super();
         this.cap = 16384;        // ~1.0s @ 16 kHz per speaker
-        this.prefill = 1280;     // 80ms smooth jitter cushion @ 16 kHz
-        this.maxAvail = 4800;    // 300ms tight anti-lag cap per speaker
-        this.trimTarget = 1600;  // 100ms recovery target when trimming lag
+        this.prefill = 640;      // 40ms ultra-low-latency jitter cushion @ 16 kHz
+        this.maxAvail = 3200;    // 200ms tight anti-lag cap per speaker
+        this.trimTarget = 960;   // 60ms recovery target when trimming lag
         this.maxIdleFrames = Math.round(sampleRate * 5); // prune idle streams after 5s
         this.streams = new Map();
         this.frameCounter = 0;
@@ -1087,8 +1087,8 @@
       const now = ctx.currentTime;
       const spkKey = decoded.speakerId || 0;
       let nextTime = rxFallbackPlayTimeBySpeaker.get(spkKey) || 0;
-      if (nextTime < now) nextTime = now + 0.08;
-      else if (nextTime > now + 0.35) nextTime = now + 0.10;
+      if (nextTime < now) nextTime = now + 0.045;
+      else if (nextTime > now + 0.25) nextTime = now + 0.065;
       src.start(nextTime);
       rxFallbackPlayTimeBySpeaker.set(spkKey, nextTime + buf.duration);
       return true;
