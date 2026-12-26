@@ -34,11 +34,25 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '3.3.0';
+const SERVER_VERSION = '3.5.0';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
 const CHANNELS = parseInt(process.env.CHANNELS || '2', 10);
+
+// Optional pure-JS WebRTC engine (werift) for direct P2P / Global TURN UDP streaming
+let weriftLib = null;
+try {
+  weriftLib = require('werift');
+  console.log('[WebRTC P2P] werift engine loaded — direct UDP DataChannel ENABLED (auto-fallback to WS relay).');
+} catch (_) {
+  console.log('[WebRTC P2P] werift not installed — running in WebSocket relay mode.');
+}
+const MAX_P2P_PEERS = 8;
+const DEFAULT_HOST_ICE_SERVERS = [
+  { urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }
+];
+let hostIceCache = { expiresAt: 0, iceServers: DEFAULT_HOST_ICE_SERVERS, turnEnabled: false };
 
 // ---------------------------------------------------------------------------
 // Permanent Cloud WebSocket Relay Config (Zero cloudflared / Zero 530 outages!)
@@ -135,7 +149,8 @@ function createSession(sessionId) {
     relayUplink: null,
     relayReconnectTimer: null,
     relayBackoffMs: 1000,
-    relayStats: { opusEco: 0, opusHq: 0, opusMaster: 0, adpcm: 0, total: 0 },
+    relayStats: { opusEco: 0, opusHq: 0, opusMaster: 0, adpcm: 0, total: 0, p2pActive: 0 },
+    p2pPeers: new Map(),
     streamTier: 'realtime',
     broadcastFrequency: 98.5,
     broadcastPeakL: 0,
@@ -300,7 +315,8 @@ function expireSession(sessionId) {
     } catch (_) {}
     session.relayUplink = null;
   }
-  session.relayStats = { opusEco: 0, opusHq: 0, opusMaster: 0, adpcm: 0, total: 0 };
+  closeAllP2pPeers(session, true);
+  session.relayStats = { opusEco: 0, opusHq: 0, opusMaster: 0, adpcm: 0, total: 0, p2pActive: 0 };
 
   const expirePayload = JSON.stringify({
     type: 'session_expired',
@@ -695,6 +711,312 @@ detectFfmpegAvailability();
  *   repeated packetCount times:
  *     [len: uint16 LE][raw Opus packet bytes]
  */
+function fetchIceServersForHost() {
+  if (!relayEnabled || !configuredRelayUrl) {
+    return Promise.resolve(DEFAULT_HOST_ICE_SERVERS);
+  }
+  const now = Date.now();
+  if (hostIceCache.expiresAt > now) {
+    return Promise.resolve(hostIceCache.iceServers);
+  }
+  return new Promise((resolve) => {
+    try {
+      const target = new URL(`${configuredRelayUrl}/api/ice-servers`);
+      const lib = target.protocol === 'https:' ? https : http;
+      const req = lib.get(target, { timeout: 4000 }, (res) => {
+        let body = '';
+        res.on('data', (ch) => { body += ch; });
+        res.on('end', () => {
+          try {
+            const parsed = JSON.parse(body);
+            if (Array.isArray(parsed.iceServers) && parsed.iceServers.length > 0) {
+              // Normalize urls for werift (accepts single string or array)
+              const clean = [];
+              for (const entry of parsed.iceServers) {
+                if (!entry || !entry.urls) continue;
+                const urlList = Array.isArray(entry.urls) ? entry.urls : [entry.urls];
+                for (const u of urlList) {
+                  const obj = { urls: String(u) };
+                  if (entry.username) obj.username = String(entry.username);
+                  if (entry.credential) obj.credential = String(entry.credential);
+                  clean.push(obj);
+                }
+              }
+              if (clean.length > 0) {
+                hostIceCache = {
+                  expiresAt: Date.now() + 30 * 60 * 1000,
+                  iceServers: clean,
+                  turnEnabled: Boolean(parsed.turnEnabled)
+                };
+                if (parsed.turnEnabled) {
+                  console.log(`[WebRTC TURN] Global Cloudflare TURN active (${clean.length} ICE URLs).`);
+                }
+                return resolve(clean);
+              }
+            }
+          } catch (_) {}
+          resolve(DEFAULT_HOST_ICE_SERVERS);
+        });
+      });
+      req.on('error', () => resolve(DEFAULT_HOST_ICE_SERVERS));
+      req.on('timeout', () => { try { req.destroy(); } catch (_) {} resolve(DEFAULT_HOST_ICE_SERVERS); });
+    } catch (_) {
+      resolve(DEFAULT_HOST_ICE_SERVERS);
+    }
+  });
+}
+
+function closeP2pPeer(session, peerId, notifyExpired) {
+  if (!session || !session.p2pPeers) return;
+  const peer = session.p2pPeers.get(peerId);
+  if (!peer) return;
+  session.p2pPeers.delete(peerId);
+  peer.ready = false;
+  if (peer.timeoutTimer) { clearTimeout(peer.timeoutTimer); peer.timeoutTimer = null; }
+  if (notifyExpired && peer.dc && peer.dc.readyState === 'open') {
+    try {
+      peer.dc.send(JSON.stringify({
+        type: 'session_expired',
+        sessionId: session.id,
+        message: 'This session has expired, please ask the host for a new link'
+      }));
+    } catch (_) {}
+  }
+  try { if (peer.dc) peer.dc.close(); } catch (_) {}
+  try { if (peer.pc) peer.pc.close(); } catch (_) {}
+}
+
+function closeAllP2pPeers(session, notifyExpired) {
+  if (!session || !session.p2pPeers) return;
+  for (const peerId of Array.from(session.p2pPeers.keys())) {
+    closeP2pPeer(session, peerId, notifyExpired);
+  }
+}
+
+function broadcastJsonToP2pPeers(session, payload, exceptPeerId) {
+  if (!session || !session.p2pPeers || session.p2pPeers.size === 0) return;
+  for (const [pid, peer] of session.p2pPeers) {
+    if (exceptPeerId && pid === exceptPeerId) continue;
+    if (!peer.ready || !peer.dc || peer.dc.readyState !== 'open') continue;
+    try { peer.dc.send(payload); } catch (_) {}
+  }
+}
+
+function getP2pOpusWant(session, tierKey) {
+  if (!session || !session.p2pPeers || session.p2pPeers.size === 0) return false;
+  for (const peer of session.p2pPeers.values()) {
+    if (!peer.ready || peer.transport !== 'ws_opus') continue;
+    if (tierKey === 'opus_eco' && peer.requestedTier === '128k') return true;
+    if (tierKey === 'opus_master' && peer.requestedTier === '320k') return true;
+    if (tierKey === 'opus_hq' && peer.requestedTier !== '128k' && peer.requestedTier !== '320k') return true;
+  }
+  return false;
+}
+
+function getP2pAdpcmWant(session) {
+  if (!session || !session.p2pPeers || session.p2pPeers.size === 0) return false;
+  for (const peer of session.p2pPeers.values()) {
+    if (peer.ready && peer.transport === 'ws_adpcm') return true;
+  }
+  return false;
+}
+
+function ensureOpusTranscoderForP2p(session) {
+  if (!opusAvailable || !session || !session.p2pPeers) return;
+  for (const key of ['opus_eco', 'opus_hq', 'opus_master']) {
+    if (getP2pOpusWant(session, key)) {
+      const tier = session.streamTiers[key];
+      if (tier && !tier.ffmpeg) spawnOpusTranscoder(session, key);
+    }
+  }
+}
+
+async function startHostP2pPeer(session, joinMsg) {
+  if (!weriftLib || !session || session.expired || isShuttingDown) return;
+  const peerId = String((joinMsg && joinMsg.peerId) || '').trim();
+  if (!peerId) return;
+  if (session.p2pPeers.has(peerId)) closeP2pPeer(session, peerId, false);
+  if (session.p2pPeers.size >= MAX_P2P_PEERS) return;
+
+  const iceServers = await fetchIceServersForHost();
+  if (session.expired || isShuttingDown || !session.relayUplink || session.relayUplink.readyState !== 1) return;
+
+  let pc;
+  let dc;
+  try {
+    pc = new weriftLib.RTCPeerConnection({ iceServers });
+    // Unordered, unreliable UDP DataChannel = zero TCP head-of-line blocking!
+    dc = pc.createDataChannel('sunlo', { ordered: false, maxRetransmits: 0 });
+  } catch (err) {
+    console.warn(`[WebRTC P2P] Failed to create peer ${peerId}:`, err && err.message);
+    return;
+  }
+
+  const peer = {
+    peerId,
+    speakerId: Number(joinMsg.speakerId) || 2,
+    transport: (joinMsg.transport === 'ws_adpcm' || !opusAvailable) ? 'ws_adpcm' : 'ws_opus',
+    requestedTier: joinMsg.tier || session.streamTier || 'realtime',
+    pc,
+    dc,
+    ready: false,
+    timeoutTimer: null
+  };
+  session.p2pPeers.set(peerId, peer);
+
+  // Clean up if ICE never completes within 12s (listener stays seamlessly on WS relay)
+  peer.timeoutTimer = setTimeout(() => {
+    if (!peer.ready && session.p2pPeers.get(peerId) === peer) {
+      console.log(`[WebRTC P2P] Peer ${peerId} timed out — staying on WS relay.`);
+      closeP2pPeer(session, peerId, false);
+    }
+  }, 12000);
+
+  pc.onIceCandidate.subscribe((candidate) => {
+    if (!candidate || !session.relayUplink || session.relayUplink.readyState !== 1) return;
+    try {
+      session.relayUplink.send(JSON.stringify({
+        type: 'rtc_ice',
+        sessionId: session.id,
+        peerId,
+        candidate: typeof candidate.toJSON === 'function' ? candidate.toJSON() : candidate
+      }));
+    } catch (_) {}
+  });
+
+  pc.connectionStateChange.subscribe((state) => {
+    if (state === 'failed' || state === 'closed') {
+      closeP2pPeer(session, peerId, false);
+    } else if (state === 'disconnected') {
+      setTimeout(() => {
+        if (session.p2pPeers.get(peerId) === peer && pc.connectionState === 'disconnected') {
+          closeP2pPeer(session, peerId, false);
+        }
+      }, 4000);
+    }
+  });
+
+  dc.stateChanged.subscribe((state) => {
+    if (state === 'open') {
+      peer.ready = true;
+      if (peer.timeoutTimer) { clearTimeout(peer.timeoutTimer); peer.timeoutTimer = null; }
+      console.log(`[WebRTC P2P] Direct UDP DataChannel OPEN: session=${session.id} peer=${peerId} tier=${peer.requestedTier}`);
+      ensureOpusTranscoderForP2p(session);
+      try {
+        dc.send(JSON.stringify({
+          type: 'p2p_ready',
+          sessionId: session.id,
+          peerId,
+          transport: peer.transport,
+          tier: peer.requestedTier
+        }));
+      } catch (_) {}
+    } else if (state === 'closed') {
+      closeP2pPeer(session, peerId, false);
+    }
+  });
+
+  dc.onMessage.subscribe((msg) => {
+    if (Buffer.isBuffer(msg) || msg instanceof Uint8Array) {
+      const buf = Buffer.isBuffer(msg) ? msg : Buffer.from(msg);
+      if (buf.length >= 18 && buf.length <= 4096 && buf.subarray(0, 8).equals(WS_MAGIC_VOICE)) {
+        const stamped = Buffer.from(buf);
+        stamped[9] = peer.speakerId & 0xFF;
+        // 1. Local broadcaster WebView
+        for (const c of session.wsClients) {
+          if (c.readyState !== 1 || c.bufferedAmount > 96 * 1024) continue;
+          try { c.send(stamped, { binary: true }); } catch (_) {}
+        }
+        // 2. Other direct P2P peers
+        for (const [otherPid, other] of session.p2pPeers) {
+          if (otherPid === peerId || !other.ready || !other.dc || other.dc.readyState !== 'open') continue;
+          if ((other.dc.bufferedAmount || 0) > 64 * 1024) continue;
+          try { other.dc.send(stamped); } catch (_) {}
+        }
+        // 3. Non-P2P relay listeners (relay.js skips peers with rtcActive=true!)
+        if (session.relayUplink && session.relayUplink.readyState === 1 && session.relayUplink.bufferedAmount < 96 * 1024) {
+          try { session.relayUplink.send(stamped, { binary: true }); } catch (_) {}
+        }
+      }
+      return;
+    }
+
+    if (typeof msg === 'string') {
+      try {
+        const data = JSON.parse(msg);
+        if (data.type === 'ping') {
+          try {
+            dc.send(JSON.stringify({
+              type: 'pong',
+              clientTime: data.clientTime,
+              serverTime: Date.now(),
+              viaP2p: true
+            }));
+          } catch (_) {}
+        } else if (data.type === 'register_client') {
+          if (typeof data.transport === 'string') {
+            peer.transport = (data.transport === 'ws_opus' && opusAvailable) ? 'ws_opus' : 'ws_adpcm';
+          }
+          if (typeof data.tier === 'string') peer.requestedTier = data.tier;
+          ensureOpusTranscoderForP2p(session);
+        } else if (data.type === 'set_tier' && ['realtime', '320k', '128k'].includes(data.tier)) {
+          session.streamTier = data.tier;
+          peer.requestedTier = data.tier;
+          for (const p of session.p2pPeers.values()) p.requestedTier = data.tier;
+          const tb = JSON.stringify({
+            type: 'tier_update',
+            sessionId: session.id,
+            tier: data.tier,
+            opusBitrate: data.tier === '320k' ? 320 : (data.tier === '128k' ? 128 : 256),
+            tierLabel: data.tier === 'realtime'
+              ? '48.0 kHz | 24-BIT LOSSLESS'
+              : (data.tier === '320k' ? '48.0 kHz | 320 KBPS STUDIO HQ' : '48.0 kHz | 128 KBPS FAST ECO'),
+            fromClient: true
+          });
+          broadcastJsonToP2pPeers(session, tb);
+          for (const c of session.wsClients) { if (c.readyState === 1) { try { c.send(tb); } catch (_) {} } }
+          ensureOpusTranscoderForP2p(session);
+        } else if (data.type === 'voice_state') {
+          const vs = JSON.stringify({
+            type: 'voice_state',
+            sessionId: session.id,
+            active: Boolean(data.active),
+            sender: 'listener',
+            speakerId: peer.speakerId
+          });
+          for (const c of session.wsClients) { if (c.readyState === 1) { try { c.send(vs); } catch (_) {} } }
+          broadcastJsonToP2pPeers(session, vs, peerId);
+          if (session.relayUplink && session.relayUplink.readyState === 1) { try { session.relayUplink.send(vs); } catch (_) {} }
+        } else if (data.type === 'param_change') {
+          if (data.id && Object.prototype.hasOwnProperty.call(session.controlState, data.id)) {
+            session.controlState[data.id] = data.value;
+          }
+          const pm = JSON.stringify({ type: 'param_change', sessionId: session.id, id: data.id, value: data.value, sender: 'client' });
+          for (const c of session.wsClients) { if (c.readyState === 1) { try { c.send(pm); } catch (_) {} } }
+          broadcastJsonToP2pPeers(session, pm, peerId);
+          if (session.relayUplink && session.relayUplink.readyState === 1) { try { session.relayUplink.send(pm); } catch (_) {} }
+        }
+      } catch (_) {}
+    }
+  });
+
+  try {
+    const offer = await pc.createOffer();
+    await pc.setLocalDescription(offer);
+    if (session.relayUplink && session.relayUplink.readyState === 1) {
+      session.relayUplink.send(JSON.stringify({
+        type: 'rtc_offer',
+        sessionId: session.id,
+        peerId,
+        sdp: offer
+      }));
+    }
+  } catch (err) {
+    console.warn(`[WebRTC P2P] Offer failed for ${peerId}:`, err && err.message);
+    closeP2pPeer(session, peerId, false);
+  }
+}
+
 function ensureRelayUplink(session) {
   if (!relayEnabled || !session || session.expired || isShuttingDown) return;
   if (session.relayUplink && (session.relayUplink.readyState === 0 || session.relayUplink.readyState === 1)) return;
@@ -753,13 +1075,28 @@ function ensureRelayUplink(session) {
           opusHq: Number(data.opusHq) || 0,
           opusMaster: Number(data.opusMaster) || 0,
           adpcm: Number(data.adpcm) || 0,
-          total: Number(data.total) || 0
+          total: Number(data.total) || 0,
+          p2pActive: Number(data.p2pActive) || 0
         };
         const localCount = Array.from(session.wsClients).filter(c => !c.isBroadcaster).length
           + session.streamTiers.low.listeners.size + session.streamTiers.hq.listeners.size;
         const countMsg = JSON.stringify({ type: 'listeners_count', listenersCount: localCount + session.relayStats.total });
         for (const c of session.wsClients) {
           if (c.readyState === 1) { try { c.send(countMsg); } catch (_) {} }
+        }
+      } else if (data.type === 'rtc_peer_join') {
+        startHostP2pPeer(session, data);
+      } else if (data.type === 'rtc_peer_leave') {
+        closeP2pPeer(session, String(data.peerId || ''), false);
+      } else if (data.type === 'rtc_answer') {
+        const peer = session.p2pPeers && session.p2pPeers.get(String(data.peerId || ''));
+        if (peer && peer.pc && data.sdp) {
+          peer.pc.setRemoteDescription(data.sdp).catch(() => {});
+        }
+      } else if (data.type === 'rtc_ice') {
+        const peer = session.p2pPeers && session.p2pPeers.get(String(data.peerId || ''));
+        if (peer && peer.pc && data.candidate) {
+          peer.pc.addIceCandidate(data.candidate).catch(() => {});
         }
       } else if (data.type === 'voice_state') {
         const out = JSON.stringify({
@@ -822,7 +1159,9 @@ function getRelayOpusWant(session, tierKey) {
 }
 
 function flushOpusBatch(tier, session, tierKey) {
-  if (tier.wsListeners.size === 0 && !getRelayOpusWant(session, tierKey)) {
+  const wantRelayWs = getRelayOpusWant(session, tierKey);
+  const wantP2p = getP2pOpusWant(session, tierKey);
+  if (tier.wsListeners.size === 0 && !wantRelayWs && !wantP2p) {
     if (tier.batchTimer) { clearTimeout(tier.batchTimer); tier.batchTimer = null; }
     tier.packetBatch = [];
     return;
@@ -863,7 +1202,17 @@ function flushOpusBatch(tier, session, tierKey) {
       tier.wsListeners.delete(ws);
     }
   }
-  if (session && session.relayUplink && session.relayUplink.readyState === 1 && getRelayOpusWant(session, tierKey)) {
+  if (session && session.p2pPeers && wantP2p) {
+    for (const peer of session.p2pPeers.values()) {
+      if (!peer.ready || !peer.dc || peer.dc.readyState !== 'open' || peer.transport !== 'ws_opus') continue;
+      const matches = (tierKey === 'opus_eco' && peer.requestedTier === '128k')
+        || (tierKey === 'opus_master' && peer.requestedTier === '320k')
+        || (tierKey === 'opus_hq' && peer.requestedTier !== '128k' && peer.requestedTier !== '320k');
+      if (!matches || (peer.dc.bufferedAmount || 0) > 64 * 1024) continue;
+      try { peer.dc.send(frame); } catch (_) {}
+    }
+  }
+  if (session && session.relayUplink && session.relayUplink.readyState === 1 && wantRelayWs) {
     if (session.relayUplink.bufferedAmount < 128 * 1024) {
       try { session.relayUplink.send(frame, { binary: true }); } catch (_) {}
     }
@@ -916,12 +1265,8 @@ function handleOggOpusChunk(session, tierKey, chunk) {
             tier.opusHead = pkt;
           } else if (!isTags) {
             tier.packetBatch.push(pkt);
-            if (tier.packetBatch.length >= 2) {
-              // 2 x 20ms = 40ms low-latency frame batch (~25 pkt/s, ~480B/pkt!)
-              flushOpusBatch(tier, session, tierKey);
-            } else if (!tier.batchTimer) {
-              tier.batchTimer = setTimeout(() => flushOpusBatch(tier, session, tierKey), 28);
-            }
+            // Flush EVERY single 20ms Opus frame immediately (cuts 20ms of batching delay!)
+            flushOpusBatch(tier, session, tierKey);
           }
         }
       }
@@ -1325,7 +1670,8 @@ const tcpServer = net.createServer((socket) => {
       clearTimeout(session.adpcmFlushTimer);
       session.adpcmFlushTimer = null;
     }
-    let hasAdpcmClient = Boolean(session.relayStats && session.relayStats.adpcm > 0 && session.relayUplink && session.relayUplink.readyState === 1);
+    let hasAdpcmClient = getP2pAdpcmWant(session)
+      || Boolean(session.relayStats && session.relayStats.adpcm > 0 && session.relayUplink && session.relayUplink.readyState === 1);
     if (!hasAdpcmClient) {
       for (const ws of session.wsClients) {
         if (!ws.isBroadcaster && ws.readyState === 1 && ws.transport === 'ws_adpcm') {
@@ -1393,6 +1739,16 @@ const tcpServer = net.createServer((socket) => {
       }
     }
 
+    if (session.p2pPeers && getP2pAdpcmWant(session)) {
+      for (const peer of session.p2pPeers.values()) {
+        if (!peer.ready || !peer.dc || peer.dc.readyState !== 'open' || peer.transport !== 'ws_adpcm') continue;
+        if ((peer.dc.bufferedAmount || 0) > 64 * 1024) continue;
+        const p2pPacket = (peer.requestedTier === '128k')
+          ? (cachedAdpcmEcoStereo || (cachedAdpcmEcoStereo = encodeAdpcmPacket(session, raw, 'eco_stereo')))
+          : (cachedAdpcmHq || (cachedAdpcmHq = encodeAdpcmPacket(session, raw, 'hq_stereo')));
+        if (p2pPacket) { try { peer.dc.send(p2pPacket); } catch (_) {} }
+      }
+    }
     if (session.relayStats && session.relayStats.adpcm > 0 && session.relayUplink && session.relayUplink.readyState === 1 && session.relayUplink.bufferedAmount < 128 * 1024) {
       const relayPacket = (session.streamTier === '128k')
         ? (cachedAdpcmEcoStereo || (cachedAdpcmEcoStereo = encodeAdpcmPacket(session, raw, 'eco_stereo')))
@@ -1445,7 +1801,7 @@ const tcpServer = net.createServer((socket) => {
     // 1b. REMOTE ADPCM PATH: Steady 40ms (7680 bytes = 1920 stereo frames) pacing cuts WAN frame rate in half
     session.adpcmBatchChunks.push(Buffer.from(alignedChunk));
     session.adpcmBatchBytes += alignedChunk.length;
-    if (session.adpcmBatchBytes >= 7680) {
+    if (session.adpcmBatchBytes >= 3840) {
       flushAdpcmAudio(session);
     } else if (!session.adpcmFlushTimer) {
       session.adpcmFlushTimer = setTimeout(() => {
@@ -1475,6 +1831,7 @@ const tcpServer = net.createServer((socket) => {
           try { ws.send(telemPayload); } catch (_) {}
         }
       }
+      broadcastJsonToP2pPeers(session, telemPayload);
       if (session.relayUplink && session.relayUplink.readyState === 1 && session.relayStats && session.relayStats.total > 0) {
         try { session.relayUplink.send(telemPayload); } catch (_) {}
       }
@@ -1497,7 +1854,7 @@ const tcpServer = net.createServer((socket) => {
     if (opusAvailable) {
       for (const key of ['opus_eco', 'opus_hq', 'opus_master']) {
         const tier = session.streamTiers[key];
-        const needed = tier && ((tier.wsListeners && tier.wsListeners.size > 0) || getRelayOpusWant(session, key));
+        const needed = tier && ((tier.wsListeners && tier.wsListeners.size > 0) || getRelayOpusWant(session, key) || getP2pOpusWant(session, key));
         if (needed) {
           if (!tier.ffmpeg) spawnOpusTranscoder(session, key);
           if (tier.ffmpeg && tier.ffmpeg.stdin && !tier.ffmpeg.stdin.destroyed) {
@@ -2120,6 +2477,7 @@ wss.on('connection', (ws, req) => {
             session.wsClients.delete(client);
           }
         }
+        broadcastJsonToP2pPeers(session, stamped);
         if (session.relayUplink && session.relayUplink.readyState === 1 && session.relayUplink.bufferedAmount < 96 * 1024) {
           try { session.relayUplink.send(stamped, { binary: true }); } catch (_) {}
         }
@@ -2187,6 +2545,7 @@ wss.on('connection', (ws, req) => {
                 try { client.send(tierBroadcast); } catch (_) {}
               }
             }
+            broadcastJsonToP2pPeers(session, tierBroadcast);
             if (session.relayUplink && session.relayUplink.readyState === 1) {
               try { session.relayUplink.send(tierBroadcast); } catch (_) {}
             }
@@ -2204,6 +2563,7 @@ wss.on('connection', (ws, req) => {
               try { client.send(voiceStateMsg); } catch (_) {}
             }
           }
+          broadcastJsonToP2pPeers(session, voiceStateMsg);
           if (session.relayUplink && session.relayUplink.readyState === 1) {
             try { session.relayUplink.send(voiceStateMsg); } catch (_) {}
           }
@@ -2223,6 +2583,7 @@ wss.on('connection', (ws, req) => {
               try { client.send(paramMsg); } catch (_) {}
             }
           }
+          broadcastJsonToP2pPeers(session, paramMsg);
           if (session.relayUplink && session.relayUplink.readyState === 1) {
             try { session.relayUplink.send(paramMsg); } catch (_) {}
           }

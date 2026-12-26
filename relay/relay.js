@@ -14,6 +14,7 @@
 const http = require('http');
 const fs = require('fs');
 const path = require('path');
+const https = require('https');
 const zlib = require('zlib');
 const express = require('express');
 const cors = require('cors');
@@ -21,8 +22,73 @@ const WebSocket = require('ws');
 
 const PORT = parseInt(process.env.PORT || '8080', 10);
 const RELAY_SECRET = String(process.env.RELAY_SECRET || '').trim();
+const CF_TURN_KEY_ID = String(process.env.CF_TURN_KEY_ID || '').trim();
+const CF_TURN_API_TOKEN = String(process.env.CF_TURN_API_TOKEN || '').trim();
 const MAX_SESSIONS = parseInt(process.env.RELAY_MAX_SESSIONS || '200', 10);
+const MAX_P2P_PEERS_PER_SESSION = parseInt(process.env.RELAY_MAX_P2P_PEERS || '8', 10);
 const PUBLIC_DIR = path.join(__dirname, 'public');
+
+const DEFAULT_STUN_SERVERS = [
+  { urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }
+];
+let iceCache = { expiresAt: 0, turnEnabled: false, iceServers: DEFAULT_STUN_SERVERS };
+let iceInFlight = null;
+
+function fetchCloudflareTurnIceServers() {
+  if (!CF_TURN_KEY_ID || !CF_TURN_API_TOKEN) {
+    return Promise.resolve({ ok: true, turnEnabled: false, iceServers: DEFAULT_STUN_SERVERS });
+  }
+  const now = Date.now();
+  if (iceCache.expiresAt > now) {
+    return Promise.resolve({ ok: true, turnEnabled: iceCache.turnEnabled, iceServers: iceCache.iceServers });
+  }
+  if (iceInFlight) return iceInFlight;
+
+  iceInFlight = new Promise((resolve) => {
+    const body = JSON.stringify({ ttl: 3600 });
+    const req = https.request({
+      hostname: 'rtc.live.cloudflare.com',
+      path: `/v1/turn/keys/${encodeURIComponent(CF_TURN_KEY_ID)}/credentials/generate-ice-servers`,
+      method: 'POST',
+      headers: {
+        Authorization: `Bearer ${CF_TURN_API_TOKEN}`,
+        'Content-Type': 'application/json',
+        'Content-Length': Buffer.byteLength(body)
+      },
+      timeout: 5000
+    }, (res) => {
+      let data = '';
+      res.on('data', (ch) => { data += ch; });
+      res.on('end', () => {
+        iceInFlight = null;
+        try {
+          const parsed = JSON.parse(data);
+          const list = Array.isArray(parsed.iceServers)
+            ? parsed.iceServers
+            : (parsed.iceServers ? [parsed.iceServers] : []);
+          if (res.statusCode >= 200 && res.statusCode < 300 && list.length > 0) {
+            const combined = [...DEFAULT_STUN_SERVERS, ...list];
+            iceCache = { expiresAt: Date.now() + 40 * 60 * 1000, turnEnabled: true, iceServers: combined };
+            return resolve({ ok: true, turnEnabled: true, iceServers: combined });
+          }
+        } catch (_) {}
+        resolve({ ok: true, turnEnabled: false, iceServers: DEFAULT_STUN_SERVERS });
+      });
+    });
+    req.on('error', () => {
+      iceInFlight = null;
+      resolve({ ok: true, turnEnabled: false, iceServers: DEFAULT_STUN_SERVERS });
+    });
+    req.on('timeout', () => {
+      try { req.destroy(); } catch (_) {}
+      iceInFlight = null;
+      resolve({ ok: true, turnEnabled: false, iceServers: DEFAULT_STUN_SERVERS });
+    });
+    req.write(body);
+    req.end();
+  });
+  return iceInFlight;
+}
 
 const WS_MAGIC_OPUS = Buffer.from('SUNLOOPU', 'ascii');
 const WS_MAGIC_ADPCM = Buffer.from('SUNLOADP', 'ascii');
@@ -66,6 +132,8 @@ function createSession(id) {
       trackName: 'MASTER BUS // MIXDOWN', bpm: 0.0, timeSig: '4/4', key: 'NO INPUT', timecode: '00:00', isPlaying: false
     },
     listeners: new Set(),
+    listenersByPeerId: new Map(),
+    nextPeerSeq: 0,
     nextSpeakerId: 2,
     disconnectGraceTimer: null
   };
@@ -99,10 +167,14 @@ function getOrCreateSession(id) {
 }
 
 function computeListenerStats(session) {
-  let opusEco = 0, opusHq = 0, opusMaster = 0, adpcm = 0, total = 0;
+  let opusEco = 0, opusHq = 0, opusMaster = 0, adpcm = 0, total = 0, p2pActive = 0;
   for (const ws of session.listeners) {
     if (ws.readyState !== 1) continue;
     total++;
+    if (ws.rtcActive) {
+      p2pActive++;
+      continue; // Already receiving direct WebRTC P2P/TURN binary stream — don't duplicate over WS!
+    }
     if (ws.transport === 'ws_opus' && session.opusAvailable) {
       if (ws.requestedTier === '128k') opusEco++;
       else if (ws.requestedTier === '320k') opusMaster++;
@@ -111,7 +183,7 @@ function computeListenerStats(session) {
       adpcm++;
     }
   }
-  return { opusEco, opusHq, opusMaster, adpcm, total };
+  return { opusEco, opusHq, opusMaster, adpcm, total, p2pActive };
 }
 
 function notifyUplinkListenerStats(session) {
@@ -243,10 +315,18 @@ app.get('/health', (_req, res) => {
     status: 'ok',
     app: 'SUN LO',
     role: 'cloud-relay',
-    version: '1.0.0',
+    version: '1.1.0',
+    webrtcSignaling: true,
+    turnEnabled: Boolean(CF_TURN_KEY_ID && CF_TURN_API_TOKEN),
     sessions: sessions.size,
     uptimeSec: Math.round(process.uptime())
   });
+});
+
+app.get('/api/ice-servers', async (_req, res) => {
+  res.setHeader('Cache-Control', 'no-store');
+  const info = await fetchCloudflareTurnIceServers();
+  res.json(info);
 });
 
 app.get('/api/status', (req, res) => {
@@ -303,6 +383,23 @@ wss.on('connection', (ws, req) => {
     ws.session = session;
     console.log(`[Relay] Uplink connected: session=${session.id}`);
     notifyUplinkListenerStats(session);
+    // Invite existing listeners to negotiate direct WebRTC P2P/TURN when host uplink arrives/reconnects
+    let inviteCount = 0;
+    for (const c of session.listeners) {
+      if (c.readyState === 1 && c.peerId && !c.rtcActive && inviteCount < MAX_P2P_PEERS_PER_SESSION) {
+        inviteCount++;
+        try {
+          ws.send(JSON.stringify({
+            type: 'rtc_peer_join',
+            sessionId: session.id,
+            peerId: c.peerId,
+            speakerId: c.speakerId,
+            transport: c.transport,
+            tier: c.requestedTier
+          }));
+        } catch (_) {}
+      }
+    }
 
     ws.on('message', (msg, isBinary) => {
       ws.isAlive = true;
@@ -315,10 +412,11 @@ wss.on('connection', (ws, req) => {
         const isVoice = magic.equals(WS_MAGIC_VOICE);
         if (!isOpus && !isAdpcm && !isVoice) return;
 
-        // Route Opus/ADPCM/Voice only to listeners expecting that stream (zero wasted bandwidth!)
+        // Route Opus/ADPCM/Voice only to non-P2P listeners expecting that stream (zero duplicate bandwidth!)
         const voiceOut = isVoice ? stampVoiceSpeakerId(msg, msg[9] || 1) : msg;
         for (const c of session.listeners) {
           if (c.readyState !== 1) { session.listeners.delete(c); continue; }
+          if (c.rtcActive) continue;
           if (isVoice) {
             if (c.bufferedAmount > 96 * 1024) continue;
             try { c.send(voiceOut, { binary: true }); } catch (_) {}
@@ -372,6 +470,11 @@ wss.on('connection', (ws, req) => {
             if (c.readyState === 1) { try { c.send(out); } catch (_) {} }
           }
           notifyUplinkListenerStats(session);
+        } else if (data.type === 'rtc_offer' || data.type === 'rtc_ice') {
+          const targetPeer = session.listenersByPeerId.get(String(data.peerId || ''));
+          if (targetPeer && targetPeer.readyState === 1) {
+            try { targetPeer.send(msg.toString()); } catch (_) {}
+          }
         } else if (data.type === 'param_change' || data.type === 'voice_state') {
           if (data.type === 'param_change' && data.id && Object.prototype.hasOwnProperty.call(session.controlState, data.id)) {
             session.controlState[data.id] = data.value;
@@ -413,14 +516,21 @@ wss.on('connection', (ws, req) => {
   ws.transport = (reqTransport === 'ws_adpcm' || !session.opusAvailable) ? 'ws_adpcm' : 'ws_opus';
   ws.requestedTier = url.searchParams.get('tier') || session.tier || 'realtime';
   ws.speakerId = allocSpeakerId(session);
+  ws.peerId = `p_${++session.nextPeerSeq}`;
+  ws.rtcActive = false;
   ws.session = session;
   session.lastActivity = Date.now();
   session.listeners.add(ws);
+  session.listenersByPeerId.set(ws.peerId, ws);
 
   const stats = computeListenerStats(session);
   ws.send(JSON.stringify({
     type: 'handshake',
     sessionId: session.id,
+    peerId: ws.peerId,
+    speakerId: ws.speakerId,
+    webrtcSignaling: true,
+    turnEnabled: Boolean(CF_TURN_KEY_ID && CF_TURN_API_TOKEN),
     rate: 48000,
     channels: 2,
     format: 's16le',
@@ -439,7 +549,23 @@ wss.on('connection', (ws, req) => {
     listenersCount: stats.total
   }));
   notifyUplinkListenerStats(session);
-  console.log(`[Relay] Listener joined: session=${session.id} transport=${ws.transport} listeners=${stats.total}`);
+  if (session.uplink && session.uplink.readyState === 1) {
+    let rtcCount = 0;
+    for (const c of session.listeners) { if (c.rtcActive) rtcCount++; }
+    if (rtcCount < MAX_P2P_PEERS_PER_SESSION) {
+      try {
+        session.uplink.send(JSON.stringify({
+          type: 'rtc_peer_join',
+          sessionId: session.id,
+          peerId: ws.peerId,
+          speakerId: ws.speakerId,
+          transport: ws.transport,
+          tier: ws.requestedTier
+        }));
+      } catch (_) {}
+    }
+  }
+  console.log(`[Relay] Listener joined: session=${session.id} peer=${ws.peerId} transport=${ws.transport} listeners=${stats.total}`);
 
   ws.on('message', (msg, isBinary) => {
     ws.isAlive = true;
@@ -452,7 +578,7 @@ wss.on('connection', (ws, req) => {
           try { session.uplink.send(stamped, { binary: true }); } catch (_) {}
         }
         for (const peer of session.listeners) {
-          if (peer !== ws && peer.readyState === 1 && peer.bufferedAmount < 96 * 1024) {
+          if (peer !== ws && !peer.rtcActive && peer.readyState === 1 && peer.bufferedAmount < 96 * 1024) {
             try { peer.send(stamped, { binary: true }); } catch (_) {}
           }
         }
@@ -464,6 +590,19 @@ wss.on('connection', (ws, req) => {
       const data = JSON.parse(msg.toString());
       if (data.type === 'ping') {
         ws.send(JSON.stringify({ type: 'pong', clientTime: data.clientTime, serverTime: Date.now(), listenersCount: session.listeners.size }));
+      } else if (data.type === 'rtc_answer' || data.type === 'rtc_ice') {
+        if (session.uplink && session.uplink.readyState === 1) {
+          try {
+            session.uplink.send(JSON.stringify({ ...data, peerId: ws.peerId, speakerId: ws.speakerId }));
+          } catch (_) {}
+        }
+      } else if (data.type === 'rtc_state') {
+        const nextActive = Boolean(data.connected);
+        if (ws.rtcActive !== nextActive) {
+          ws.rtcActive = nextActive;
+          console.log(`[Relay] Listener ${ws.peerId} P2P/TURN=${ws.rtcActive ? 'ACTIVE' : 'WS_FALLBACK'} (${data.routeType || ''})`);
+          notifyUplinkListenerStats(session);
+        }
       } else if (data.type === 'register_client' || data.role === 'client') {
         if (typeof data.transport === 'string') {
           ws.transport = (data.transport === 'ws_opus' && session.opusAvailable) ? 'ws_opus' : 'ws_adpcm';
@@ -513,6 +652,12 @@ wss.on('connection', (ws, req) => {
 
   ws.on('close', () => {
     session.listeners.delete(ws);
+    if (ws.peerId) session.listenersByPeerId.delete(ws.peerId);
+    if (session.uplink && session.uplink.readyState === 1 && ws.peerId) {
+      try {
+        session.uplink.send(JSON.stringify({ type: 'rtc_peer_leave', sessionId: session.id, peerId: ws.peerId }));
+      } catch (_) {}
+    }
     notifyUplinkListenerStats(session);
   });
 });

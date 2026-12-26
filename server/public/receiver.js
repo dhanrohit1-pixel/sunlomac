@@ -27,10 +27,21 @@
   })();
 
   let audioTier = 'realtime'; // 'realtime' (<40ms Lossless), '320k' (Studio HQ), '128k' (Fast Eco)
-  let jitterBufferMs = isRemoteHost ? 160 : 80;
+  let jitterBufferMs = isRemoteHost ? 80 : 50;
+  let userAdjustedBuffer = false;
   let serverCfStatus = '';
   let serverCfError = '';
   let workletStats = { bufMs: 0, underruns: 0, targetMs: jitterBufferMs };
+
+  // WebRTC P2P / Global TURN state (auto-upgrades silently from Render WS relay!)
+  let rtcPc = null;
+  let rtcDc = null;
+  let rtcActive = false;
+  let rtcRouteType = ''; // '' | 'P2P' | 'TURN'
+  let rtcPeerId = '';
+  let rtcIceCache = null;
+  let rtcPendingIce = [];
+  let rtcOfferInFlight = false;
   let isMonoCheck = false;
   let isPhaseInverted = false;
   let isSwapChannels = false;
@@ -114,7 +125,7 @@
         this.lastOutR = 0;
         this.inputSampleRate = 48000.0;
         this.baseRatio = this.inputSampleRate / sampleRate;
-        this.targetFrames = 12480; // 260ms @ 48kHz default (overridden by config)
+        this.targetFrames = 3840; // 80ms @ 48kHz default (trimmed down to 50ms on direct P2P!)
         this.adaptiveBonusFrames = 0;
         this.underruns = 0;
         this.stableBlocks = 0;
@@ -1145,9 +1156,10 @@
         ? ` • BUF:${workletStats.bufMs}/${workletStats.targetMs}ms U:${workletStats.underruns}`
         : '';
       const hostName = (window.location && window.location.hostname) || '';
-      const isLhrLink = hostName.includes('lhr.') || hostName.includes('localhost.run');
-      const routeTag = isRemoteHost ? 'CF' : 'LAN';
-      footerStatusEl.textContent = `v3.2.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
+      const routeTag = rtcActive
+        ? (rtcRouteType || 'P2P')
+        : (isRemoteHost ? 'RELAY' : 'LAN');
+      footerStatusEl.textContent = `v3.5.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 
@@ -1357,6 +1369,328 @@
     }
   }
 
+  function sendRtcStateToRelay(connected, routeType) {
+    if (ws && ws.readyState === WebSocket.OPEN) {
+      try {
+        ws.send(JSON.stringify({ type: 'rtc_state', connected: Boolean(connected), routeType: routeType || '' }));
+      } catch (_) {}
+    }
+  }
+
+  function closeRtcPeer(notifyRelay) {
+    const wasActive = rtcActive;
+    rtcActive = false;
+    rtcRouteType = '';
+    rtcPendingIce = [];
+    rtcOfferInFlight = false;
+    if (rtcDc) {
+      try { rtcDc.onopen = null; rtcDc.onmessage = null; rtcDc.onclose = null; rtcDc.close(); } catch (_) {}
+      rtcDc = null;
+    }
+    if (rtcPc) {
+      try { rtcPc.onicecandidate = null; rtcPc.onconnectionstatechange = null; rtcPc.ondatachannel = null; rtcPc.close(); } catch (_) {}
+      rtcPc = null;
+    }
+    if (notifyRelay && wasActive) {
+      sendRtcStateToRelay(false, '');
+    }
+  }
+
+  async function fetchIceServersClient() {
+    if (rtcIceCache && rtcIceCache.expiresAt > Date.now()) {
+      return rtcIceCache.iceServers;
+    }
+    const fallback = [{ urls: ['stun:stun.cloudflare.com:3478', 'stun:stun.l.google.com:19302'] }];
+    try {
+      const resp = await fetch('/api/ice-servers', { cache: 'no-store' });
+      if (resp.ok) {
+        const json = await resp.json();
+        if (json && Array.isArray(json.iceServers) && json.iceServers.length > 0) {
+          rtcIceCache = { expiresAt: Date.now() + 30 * 60 * 1000, iceServers: json.iceServers };
+          return json.iceServers;
+        }
+      }
+    } catch (_) {}
+    return fallback;
+  }
+
+  async function detectRtcRouteType(pc) {
+    try {
+      const stats = await pc.getStats();
+      let selectedPair = null;
+      stats.forEach((r) => {
+        if (r.type === 'candidate-pair' && (r.selected || (r.nominated && r.state === 'succeeded'))) {
+          selectedPair = r;
+        }
+      });
+      if (selectedPair) {
+        const local = stats.get(selectedPair.localCandidateId);
+        const remote = stats.get(selectedPair.remoteCandidateId);
+        if ((local && local.candidateType === 'relay') || (remote && remote.candidateType === 'relay')) {
+          return 'TURN';
+        }
+      }
+    } catch (_) {}
+    return 'P2P';
+  }
+
+  function applyAutoBufferForRoute(route) {
+    if (userAdjustedBuffer) return;
+    const nextMs = route === 'P2P' ? 50 : (route === 'TURN' ? 70 : (isRemoteHost ? 80 : 50));
+    if (jitterBufferMs !== nextMs) {
+      jitterBufferMs = nextMs;
+      if (typeof ctrlBuffer !== 'undefined' && ctrlBuffer && typeof ctrlBuffer.setVal === 'function') {
+        ctrlBuffer.setVal(nextMs, false);
+      }
+      syncWorkletConfig();
+    }
+  }
+
+  async function handleIncomingRtcOffer(offerSdp) {
+    if (typeof RTCPeerConnection !== 'function' || !offerSdp || rtcOfferInFlight) return;
+    rtcOfferInFlight = true;
+    closeRtcPeer(false);
+
+    try {
+      const iceServers = await fetchIceServersClient();
+      const pc = new RTCPeerConnection({ iceServers });
+      rtcPc = pc;
+
+      pc.onicecandidate = (ev) => {
+        if (ev.candidate && ws && ws.readyState === WebSocket.OPEN) {
+          try {
+            ws.send(JSON.stringify({
+              type: 'rtc_ice',
+              peerId: rtcPeerId,
+              candidate: ev.candidate.toJSON ? ev.candidate.toJSON() : ev.candidate
+            }));
+          } catch (_) {}
+        }
+      };
+
+      pc.onconnectionstatechange = () => {
+        if (rtcPc !== pc) return;
+        const st = pc.connectionState;
+        if (st === 'failed' || st === 'closed') {
+          const hadActive = rtcActive;
+          closeRtcPeer(hadActive);
+          applyAutoBufferForRoute('RELAY');
+          updateReceiverConnectionUi();
+        }
+      };
+
+      pc.ondatachannel = (ev) => {
+        if (rtcPc !== pc || !ev.channel) return;
+        const dc = ev.channel;
+        dc.binaryType = 'arraybuffer';
+        rtcDc = dc;
+
+        dc.onopen = async () => {
+          if (rtcDc !== dc) return;
+          rtcActive = true;
+          rtcRouteType = await detectRtcRouteType(pc);
+          sendRtcStateToRelay(true, rtcRouteType);
+          applyAutoBufferForRoute(rtcRouteType);
+          try {
+            dc.send(JSON.stringify({ type: 'register_client', role: 'client', transport: activeTransport, tier: audioTier }));
+            dc.send(JSON.stringify({ type: 'ping', clientTime: performance.now() }));
+          } catch (_) {}
+          console.log(`[SUN LO Receiver] Upgraded to direct ${rtcRouteType} WebRTC DataChannel!`);
+          updateReceiverConnectionUi();
+        };
+
+        dc.onmessage = (msgEv) => {
+          if (typeof msgEv.data === 'string') {
+            handleServerJsonString(msgEv.data, true);
+          } else if (msgEv.data instanceof ArrayBuffer) {
+            handleServerBinaryPacket(msgEv.data);
+          } else if (msgEv.data && typeof msgEv.data.arrayBuffer === 'function') {
+            msgEv.data.arrayBuffer().then(handleServerBinaryPacket).catch(() => {});
+          }
+        };
+
+        dc.onclose = () => {
+          if (rtcDc === dc) {
+            closeRtcPeer(true);
+            applyAutoBufferForRoute('RELAY');
+            updateReceiverConnectionUi();
+          }
+        };
+      };
+
+      await pc.setRemoteDescription(offerSdp);
+      for (const c of rtcPendingIce) {
+        try { await pc.addIceCandidate(c); } catch (_) {}
+      }
+      rtcPendingIce = [];
+
+      const answer = await pc.createAnswer();
+      await pc.setLocalDescription(answer);
+      if (ws && ws.readyState === WebSocket.OPEN) {
+        ws.send(JSON.stringify({ type: 'rtc_answer', peerId: rtcPeerId, sdp: answer }));
+      }
+    } catch (err) {
+      console.warn('[SUN LO Receiver] WebRTC P2P negotiation failed (staying on WS relay):', err);
+      closeRtcPeer(true);
+    } finally {
+      rtcOfferInFlight = false;
+    }
+  }
+
+  function getVoiceTransport() {
+    if (rtcActive && rtcDc && rtcDc.readyState === 'open') {
+      return {
+        readyState: 1,
+        get bufferedAmount() { return rtcDc ? (rtcDc.bufferedAmount || 0) : 0; },
+        send: (payload) => { if (rtcDc && rtcDc.readyState === 'open') rtcDc.send(payload); }
+      };
+    }
+    return ws;
+  }
+
+  function handleServerBinaryPacket(arrayBuffer) {
+    if (!(arrayBuffer instanceof ArrayBuffer)) return;
+    if (voiceChat && voiceChat.handleBinary(arrayBuffer)) {
+      return;
+    }
+    lastAudioPacketMs = performance.now();
+    audioPacketCount++;
+    hostTcpLive = true;
+    const bytes = new Uint8Array(arrayBuffer);
+    if (bytes.length > 14 && bytes[0] === 0x53 && bytes[1] === 0x55 && bytes[2] === 0x4E && bytes[3] === 0x4C &&
+        bytes[4] === 0x4F && bytes[5] === 0x4F && bytes[6] === 0x50 && bytes[7] === 0x55) {
+      if (activeTransport !== 'ws_opus') {
+        activeTransport = 'ws_opus';
+        stopMp3Pipeline();
+      }
+      decodeOpusFramePacket(bytes);
+    } else if (bytes.length > 8 && bytes[0] === 0x53 && bytes[1] === 0x55 && bytes[2] === 0x4E && bytes[3] === 0x4C &&
+        bytes[4] === 0x4F && bytes[5] === 0x4D && bytes[6] === 0x50 && bytes[7] === 0x33) {
+      pushMp3Chunk(bytes.subarray(8));
+    } else if (bytes.length > 16 && bytes[0] === 0x53 && bytes[1] === 0x55 && bytes[2] === 0x4E && bytes[3] === 0x4C &&
+        bytes[4] === 0x4F && bytes[5] === 0x41 && bytes[6] === 0x44 && bytes[7] === 0x50) {
+      if (activeTransport !== 'ws_adpcm') {
+        activeTransport = 'ws_adpcm';
+        stopMp3Pipeline();
+      }
+      const decoded = decodeAdpcmPacket(bytes);
+      if (decoded && decoded.buffer) {
+        if (decoded.sampleRate !== currentInputSampleRate) {
+          currentInputSampleRate = decoded.sampleRate;
+          syncWorkletConfig();
+        }
+        playStreamingPcmChunk(decoded.buffer, decoded.sampleRate);
+      }
+    } else {
+      if (currentInputSampleRate !== 48000) {
+        currentInputSampleRate = 48000;
+        syncWorkletConfig();
+      }
+      playStreamingPcmChunk(arrayBuffer, 48000);
+    }
+    updateReceiverConnectionUi();
+  }
+
+  function handleServerJsonString(rawJson, fromP2p) {
+    try {
+      const data = JSON.parse(rawJson);
+      if (data.type === 'session_expired') {
+        closeRtcPeer(false);
+        showSessionExpired(data.message || 'This session has expired, please ask the host for a new link');
+        return;
+      } else if (data.type === 'rtc_offer') {
+        if (data.peerId) rtcPeerId = String(data.peerId);
+        handleIncomingRtcOffer(data.sdp);
+        return;
+      } else if (data.type === 'rtc_ice') {
+        if (data.candidate) {
+          if (rtcPc && rtcPc.remoteDescription) {
+            rtcPc.addIceCandidate(data.candidate).catch(() => {});
+          } else {
+            rtcPendingIce.push(data.candidate);
+          }
+        }
+        return;
+      } else if (data.type === 'p2p_ready') {
+        return;
+      } else if (data.type === 'pong') {
+        if (!rtcActive || fromP2p || data.viaP2p) {
+          currentPingMs = Math.round(performance.now() - data.clientTime);
+          if (nixieLatency) nixieLatency.textContent = currentPingMs;
+        }
+        if (data.listenersCount !== undefined && nixieListeners) nixieListeners.textContent = data.listenersCount;
+      } else if (data.type === 'listeners_count' || data.listenersCount !== undefined) {
+        if (nixieListeners && data.listenersCount !== undefined) nixieListeners.textContent = data.listenersCount;
+      }
+
+      if (data.type === 'handshake') {
+        hostTcpLive = Boolean(data.live);
+        if (data.peerId) rtcPeerId = String(data.peerId);
+        if (typeof data.ffmpegAvailable === 'boolean') serverHasFfmpeg = data.ffmpegAvailable;
+        if (typeof data.opusAvailable === 'boolean') serverHasOpus = data.opusAvailable;
+        if (typeof data.opusBitrate === 'number' && data.opusBitrate >= 32) activeOpusBitrate = data.opusBitrate;
+        if (typeof data.cfStatus === 'string') serverCfStatus = data.cfStatus;
+        if (typeof data.cfError === 'string') serverCfError = data.cfError;
+        if (typeof data.effectiveTransport === 'string' && data.effectiveTransport) {
+          let eff = data.effectiveTransport;
+          if (eff === 'ws_opus' && (!supportsWebCodecsOpus || opusDecoderFailed)) {
+            eff = 'ws_adpcm';
+            if (ws && ws.readyState === WebSocket.OPEN) {
+              try { ws.send(JSON.stringify({ type: 'register_client', role: 'client', transport: 'ws_adpcm', tier: audioTier })); } catch (_) {}
+            }
+          }
+          activeTransport = eff;
+          if (isPcmLikeTransport(activeTransport)) stopMp3Pipeline();
+          else startMp3ReceiverPipeline();
+        }
+        if (data.tier) applyTierFromRemote(data.tier, data.tierLabel);
+        if (data.controlState) {
+          for (const k of Object.keys(data.controlState)) {
+            if (k === 'bufferMs' && isRemoteHost) continue;
+            applyControlState(k, data.controlState[k]);
+          }
+        }
+        updateReceiverConnectionUi();
+      } else if (data.type === 'transport_fallback') {
+        if (typeof data.ffmpegAvailable === 'boolean') serverHasFfmpeg = data.ffmpegAvailable;
+        if (typeof data.opusAvailable === 'boolean') serverHasOpus = data.opusAvailable;
+        if (typeof data.opusBitrate === 'number' && data.opusBitrate >= 32) activeOpusBitrate = data.opusBitrate;
+        if (typeof data.cfStatus === 'string') serverCfStatus = data.cfStatus;
+        if (typeof data.cfError === 'string') serverCfError = data.cfError;
+        if (typeof data.transport === 'string' && data.transport) {
+          activeTransport = data.transport;
+          if (isPcmLikeTransport(activeTransport)) stopMp3Pipeline();
+        }
+        updateReceiverConnectionUi();
+      } else if (data.type === 'tier_update' || data.type === 'tier_changed') {
+        if (typeof data.opusBitrate === 'number' && data.opusBitrate >= 32) activeOpusBitrate = data.opusBitrate;
+        if (data.tier) applyTierFromRemote(data.tier, data.tierLabel);
+      }
+
+      if (data.type === 'daw_telemetry' || data.type === 'daw_update' || data.daw) {
+        const daw = data.daw || data;
+        if (daw.trackName && inputTrackName) inputTrackName.value = daw.trackName;
+        if (daw.bpm !== undefined && dawBpmText) {
+          const bpmNum = Number(daw.bpm);
+          dawBpmText.textContent = (bpmNum > 10.0) ? bpmNum.toFixed(1) : '--.-';
+        }
+        if (daw.timeSig && dawTimeSigText) dawTimeSigText.textContent = daw.timeSig;
+        if (daw.timecode && dawTimecodeText) dawTimecodeText.textContent = String(daw.timecode).split('.')[0];
+        if (daw.key && dawKeyText) dawKeyText.textContent = daw.key || 'NO INPUT';
+        if (dawSyncLed) {
+          dawSyncLed.style.background = daw.isPlaying ? '#22c55e' : '#f59e0b';
+          dawSyncLed.style.boxShadow = daw.isPlaying ? '0 0 8px #22c55e' : '0 0 5px #f59e0b';
+        }
+        if (data.peakL !== undefined && data.peakL > currentPeakL) currentPeakL = data.peakL;
+        if (data.peakR !== undefined && data.peakR > currentPeakR) currentPeakR = data.peakR;
+      } else if (data.type === 'voice_state') {
+        if (voiceChat) voiceChat.handleState(data);
+      } else if (data.type === 'param_change') {
+        applyControlState(data.id, data.value);
+      }
+    } catch (_) {}
+  }
+
   function startWebSocket(targetUrl) {
     initAudioContext();
     if (reconnectTimer) { clearTimeout(reconnectTimer); reconnectTimer = null; }
@@ -1420,7 +1754,9 @@
 
         if (pingInterval) clearInterval(pingInterval);
         pingInterval = setInterval(() => {
-          if (ws && ws.readyState === WebSocket.OPEN) {
+          if (rtcActive && rtcDc && rtcDc.readyState === 'open') {
+            try { rtcDc.send(JSON.stringify({ type: 'ping', clientTime: performance.now() })); } catch (_) {}
+          } else if (ws && ws.readyState === WebSocket.OPEN) {
             ws.send(JSON.stringify({ type: 'ping', clientTime: performance.now() }));
           }
           // Watchdog: recover if MSE audio element stalls or gets paused while audio packets flow
@@ -1457,156 +1793,11 @@
 
       activeWs.onmessage = (event) => {
         if (typeof event.data === 'string') {
-          try {
-            const data = JSON.parse(event.data);
-            if (data.type === 'session_expired') {
-              showSessionExpired(data.message || 'This session has expired, please ask the host for a new link');
-              return;
-            } else if (data.type === 'pong') {
-              currentPingMs = Math.round(performance.now() - data.clientTime);
-              if (nixieLatency) nixieLatency.textContent = currentPingMs;
-              if (data.listenersCount !== undefined && nixieListeners) nixieListeners.textContent = data.listenersCount;
-            } else if (data.type === 'listeners_count' || data.listenersCount !== undefined) {
-              if (nixieListeners && data.listenersCount !== undefined) nixieListeners.textContent = data.listenersCount;
-            }
-
-            if (data.type === 'handshake') {
-              hostTcpLive = Boolean(data.live);
-              if (typeof data.ffmpegAvailable === 'boolean') {
-                serverHasFfmpeg = data.ffmpegAvailable;
-              }
-              if (typeof data.opusAvailable === 'boolean') {
-                serverHasOpus = data.opusAvailable;
-              }
-              if (typeof data.opusBitrate === 'number' && data.opusBitrate >= 32) {
-                activeOpusBitrate = data.opusBitrate;
-              }
-              if (typeof data.cfStatus === 'string') serverCfStatus = data.cfStatus;
-              if (typeof data.cfError === 'string') serverCfError = data.cfError;
-              if (typeof data.effectiveTransport === 'string' && data.effectiveTransport) {
-                let eff = data.effectiveTransport;
-                if (eff === 'ws_opus' && (!supportsWebCodecsOpus || opusDecoderFailed)) {
-                  eff = 'ws_adpcm';
-                  if (ws && ws.readyState === WebSocket.OPEN) {
-                    try { ws.send(JSON.stringify({ type: 'register_client', role: 'client', transport: 'ws_adpcm', tier: audioTier })); } catch (_) {}
-                  }
-                }
-                activeTransport = eff;
-                if (isPcmLikeTransport(activeTransport)) {
-                  stopMp3Pipeline();
-                } else {
-                  startMp3ReceiverPipeline();
-                }
-              }
-              if (data.tier) applyTierFromRemote(data.tier, data.tierLabel);
-              if (data.controlState) {
-                for (const k of Object.keys(data.controlState)) {
-                  // Do not let the host plugin's local LAN buffer default (100ms) shrink a remote WAN listener's jitter cushion
-                  if (k === 'bufferMs' && isRemoteHost) {
-                    continue;
-                  }
-                  applyControlState(k, data.controlState[k]);
-                }
-              }
-              updateReceiverConnectionUi();
-            } else if (data.type === 'transport_fallback') {
-              if (typeof data.ffmpegAvailable === 'boolean') {
-                serverHasFfmpeg = data.ffmpegAvailable;
-              }
-              if (typeof data.opusAvailable === 'boolean') {
-                serverHasOpus = data.opusAvailable;
-              }
-              if (typeof data.opusBitrate === 'number' && data.opusBitrate >= 32) {
-                activeOpusBitrate = data.opusBitrate;
-              }
-              if (typeof data.cfStatus === 'string') serverCfStatus = data.cfStatus;
-              if (typeof data.cfError === 'string') serverCfError = data.cfError;
-              if (typeof data.transport === 'string' && data.transport) {
-                console.log(`[SUN LO Receiver] Server switched transport to ${data.transport} (${data.reason || 'fallback'})`);
-                activeTransport = data.transport;
-                if (isPcmLikeTransport(activeTransport)) {
-                  stopMp3Pipeline();
-                }
-              }
-              updateReceiverConnectionUi();
-            } else if (data.type === 'tier_update' || data.type === 'tier_changed') {
-              if (typeof data.opusBitrate === 'number' && data.opusBitrate >= 32) {
-                activeOpusBitrate = data.opusBitrate;
-              }
-              if (data.tier) {
-                applyTierFromRemote(data.tier, data.tierLabel);
-              }
-            }
-
-            if (data.type === 'daw_telemetry' || data.type === 'daw_update' || data.daw) {
-              const daw = data.daw || data;
-              if (daw.trackName && inputTrackName) inputTrackName.value = daw.trackName;
-              if (daw.bpm !== undefined && dawBpmText) {
-                const bpmNum = Number(daw.bpm);
-                dawBpmText.textContent = (bpmNum > 10.0) ? bpmNum.toFixed(1) : '--.-';
-              }
-              if (daw.timeSig && dawTimeSigText) dawTimeSigText.textContent = daw.timeSig;
-              if (daw.timecode && dawTimecodeText) dawTimecodeText.textContent = String(daw.timecode).split('.')[0];
-              if (daw.key && dawKeyText) dawKeyText.textContent = daw.key || 'NO INPUT';
-              if (dawSyncLed) {
-                dawSyncLed.style.background = daw.isPlaying ? '#22c55e' : '#f59e0b';
-                dawSyncLed.style.boxShadow = daw.isPlaying ? '0 0 8px #22c55e' : '0 0 5px #f59e0b';
-              }
-              if (data.peakL !== undefined && data.peakL > currentPeakL) currentPeakL = data.peakL;
-              if (data.peakR !== undefined && data.peakR > currentPeakR) currentPeakR = data.peakR;
-            } else if (data.type === 'voice_state') {
-              if (voiceChat) voiceChat.handleState(data);
-            } else if (data.type === 'param_change') {
-              applyControlState(data.id, data.value);
-            }
-          } catch (_) {}
+          handleServerJsonString(event.data, false);
           return;
         }
-
         if (event.data instanceof ArrayBuffer) {
-          // Handle two-way Talkback voice packets ("SUNLOVOI") separately from music stream counters
-          if (voiceChat && voiceChat.handleBinary(event.data)) {
-            return;
-          }
-          lastAudioPacketMs = performance.now();
-          audioPacketCount++;
-          hostTcpLive = true;
-          const bytes = new Uint8Array(event.data);
-          // Check for 8-byte "SUNLOOPU" low-latency Opus WebCodecs packet (48-96 kbps 48kHz stereo!)
-          if (bytes.length > 14 && bytes[0] === 0x53 && bytes[1] === 0x55 && bytes[2] === 0x4E && bytes[3] === 0x4C &&
-              bytes[4] === 0x4F && bytes[5] === 0x4F && bytes[6] === 0x50 && bytes[7] === 0x55) {
-            if (activeTransport !== 'ws_opus') {
-              activeTransport = 'ws_opus';
-              stopMp3Pipeline();
-            }
-            decodeOpusFramePacket(bytes);
-          // Check for 8-byte "SUNLOMP3" compressed MP3 header
-          } else if (bytes.length > 8 && bytes[0] === 0x53 && bytes[1] === 0x55 && bytes[2] === 0x4E && bytes[3] === 0x4C &&
-              bytes[4] === 0x4F && bytes[5] === 0x4D && bytes[6] === 0x50 && bytes[7] === 0x33) {
-            pushMp3Chunk(bytes.subarray(8));
-          // Check for 8-byte "SUNLOADP" built-in IMA ADPCM header (zero-ffmpeg universal compressed audio)
-          } else if (bytes.length > 16 && bytes[0] === 0x53 && bytes[1] === 0x55 && bytes[2] === 0x4E && bytes[3] === 0x4C &&
-              bytes[4] === 0x4F && bytes[5] === 0x41 && bytes[6] === 0x44 && bytes[7] === 0x50) {
-            if (activeTransport !== 'ws_adpcm') {
-              activeTransport = 'ws_adpcm';
-              stopMp3Pipeline();
-            }
-            const decoded = decodeAdpcmPacket(bytes);
-            if (decoded && decoded.buffer) {
-              if (decoded.sampleRate !== currentInputSampleRate) {
-                currentInputSampleRate = decoded.sampleRate;
-                syncWorkletConfig();
-              }
-              playStreamingPcmChunk(decoded.buffer, decoded.sampleRate);
-            }
-          } else {
-            if (currentInputSampleRate !== 48000) {
-              currentInputSampleRate = 48000;
-              syncWorkletConfig();
-            }
-            playStreamingPcmChunk(event.data, 48000);
-          }
-          updateReceiverConnectionUi();
+          handleServerBinaryPacket(event.data);
         }
       };
 
@@ -1616,6 +1807,7 @@
 
       activeWs.onclose = () => {
         if (connectTimeoutTimer) { clearTimeout(connectTimeoutTimer); connectTimeoutTimer = null; }
+        closeRtcPeer(false);
         isPlaying = false;
         triggerSessionLive(false);
         if (broadcastBadge && !sessionIsExpired) {
@@ -1643,6 +1835,7 @@
   function disconnectStream() {
     isPlaying = false;
     isConnectedAndListening = false;
+    closeRtcPeer(true);
     audioUnlockedByUser = false;
     audioPacketCount = 0;
     mp3StallTicks = 0;
@@ -1872,7 +2065,7 @@
         readoutEl.textContent = formatFn ? formatFn(clamped) : clamped.toFixed(1);
       }
       if (onVal) {
-        onVal(clamped);
+        onVal(clamped, fireCallback);
       }
       if (fireCallback) {
         dispatchParamChange(paramId, clamped);
@@ -1954,8 +2147,9 @@
     }
   }, 'lowCut');
 
-  const ctrlBuffer = bindRotaryKnob(knobBuffer, valBuffer, 20, 600, isRemoteHost ? 160 : 80, (v) => `${Math.round(v)} ms`, (v) => {
+  const ctrlBuffer = bindRotaryKnob(knobBuffer, valBuffer, 20, 600, isRemoteHost ? 80 : 50, (v) => `${Math.round(v)} ms`, (v, fromUser) => {
     jitterBufferMs = Math.round(v);
+    if (fromUser === true) userAdjustedBuffer = true;
     syncWorkletConfig();
   }, 'bufferMs');
 
@@ -2327,7 +2521,7 @@
   const voiceChat = (window.SunLoVoiceChat && typeof window.SunLoVoiceChat.create === 'function')
     ? window.SunLoVoiceChat.create({
         role: 'listener',
-        getWs: () => ws,
+        getWs: getVoiceTransport,
         getAudioContext: () => audioCtx,
         onDuck: (active) => {
           if (outputTrimGain && audioCtx) {
