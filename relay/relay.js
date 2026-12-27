@@ -25,6 +25,7 @@ const RELAY_SECRET = String(process.env.RELAY_SECRET || '').trim();
 const CF_TURN_KEY_ID = String(process.env.CF_TURN_KEY_ID || '').trim();
 const CF_TURN_API_TOKEN = String(process.env.CF_TURN_API_TOKEN || '').trim();
 const MAX_SESSIONS = parseInt(process.env.RELAY_MAX_SESSIONS || '200', 10);
+const MAX_LISTENERS_PER_SESSION = parseInt(process.env.RELAY_MAX_LISTENERS || '500', 10);
 const MAX_P2P_PEERS_PER_SESSION = parseInt(process.env.RELAY_MAX_P2P_PEERS || '8', 10);
 const PUBLIC_DIR = path.join(__dirname, 'public');
 
@@ -135,6 +136,7 @@ function createSession(id) {
     listenersByPeerId: new Map(),
     nextPeerSeq: 0,
     nextSpeakerId: 2,
+    statsNotifyTimer: null,
     disconnectGraceTimer: null
   };
   sessions.set(id, s);
@@ -186,8 +188,12 @@ function computeListenerStats(session) {
   return { opusEco, opusHq, opusMaster, adpcm, total, p2pActive };
 }
 
-function notifyUplinkListenerStats(session) {
+function flushUplinkListenerStats(session) {
   if (!session) return;
+  if (session.statsNotifyTimer) {
+    clearTimeout(session.statsNotifyTimer);
+    session.statsNotifyTimer = null;
+  }
   const stats = computeListenerStats(session);
   if (session.uplink && session.uplink.readyState === 1) {
     try {
@@ -196,10 +202,28 @@ function notifyUplinkListenerStats(session) {
   }
   const countMsg = JSON.stringify({ type: 'listeners_count', listenersCount: stats.total });
   for (const c of session.listeners) {
-    if (c.readyState === 1) {
-      try { c.send(countMsg); } catch (_) {}
+    if (c.readyState !== 1) {
+      session.listeners.delete(c);
+      if (c.peerId) session.listenersByPeerId.delete(c.peerId);
+      continue;
+    }
+    try { c.send(countMsg); } catch (_) {
+      session.listeners.delete(c);
+      if (c.peerId) session.listenersByPeerId.delete(c.peerId);
     }
   }
+}
+
+// Debounce join/leave stat broadcasts (prevents O(N^2) 10,000-message storm when 100+ users join at once!)
+function notifyUplinkListenerStats(session, immediate) {
+  if (!session) return;
+  if (immediate) {
+    flushUplinkListenerStats(session);
+    return;
+  }
+  if (session.statsNotifyTimer) return;
+  const delayMs = session.listeners.size >= 15 ? 400 : 120;
+  session.statsNotifyTimer = setTimeout(() => flushUplinkListenerStats(session), delayMs);
 }
 
 function expireSession(sessionId, reason = 'This session has expired, please ask the host for a new link') {
@@ -207,6 +231,7 @@ function expireSession(sessionId, reason = 'This session has expired, please ask
   if (!s || s.expired) return;
   s.expired = true;
   s.live = false;
+  if (s.statsNotifyTimer) { clearTimeout(s.statsNotifyTimer); s.statsNotifyTimer = null; }
   if (s.disconnectGraceTimer) { clearTimeout(s.disconnectGraceTimer); s.disconnectGraceTimer = null; }
   const msg = JSON.stringify({ type: 'session_expired', sessionId: s.id, message: reason });
   for (const c of s.listeners) {
@@ -215,6 +240,7 @@ function expireSession(sessionId, reason = 'This session has expired, please ask
     }
   }
   s.listeners.clear();
+  s.listenersByPeerId.clear();
   if (s.uplink) {
     try { s.uplink.close(1000, 'Session Expired'); } catch (_) {}
     s.uplink = null;
@@ -315,10 +341,12 @@ app.get('/health', (_req, res) => {
     status: 'ok',
     app: 'SUN LO',
     role: 'cloud-relay',
-    version: '1.1.0',
+    version: '1.2.0',
     webrtcSignaling: true,
     turnEnabled: Boolean(CF_TURN_KEY_ID && CF_TURN_API_TOKEN),
     sessions: sessions.size,
+    totalListeners: (() => { let t = 0; for (const s of sessions.values()) t += s.listeners.size; return t; })(),
+    memRssMb: Math.round(process.memoryUsage().rss / (1024 * 1024)),
     uptimeSec: Math.round(process.uptime())
   });
 });
@@ -357,7 +385,9 @@ wss.on('connection', (ws, req) => {
   const sessionId = (url.searchParams.get('session') || 'default').trim();
   const role = (url.searchParams.get('role') || 'client').trim();
   ws.isAlive = true;
-  ws.on('pong', () => { ws.isAlive = true; });
+  ws.missedPongs = 0;
+  ws.on('pong', () => { ws.isAlive = true; ws.missedPongs = 0; });
+  ws.on('ping', () => { ws.isAlive = true; ws.missedPongs = 0; });
 
   if (role === 'probe') {
     ws.send(JSON.stringify({ type: 'handshake', probe: true, role: 'cloud-relay' }));
@@ -382,11 +412,12 @@ wss.on('connection', (ws, req) => {
     ws.isUplink = true;
     ws.session = session;
     console.log(`[Relay] Uplink connected: session=${session.id}`);
-    notifyUplinkListenerStats(session);
-    // Invite existing listeners to negotiate direct WebRTC P2P/TURN when host uplink arrives/reconnects
+    notifyUplinkListenerStats(session, true);
+    // Invite up to MAX_P2P_PEERS_PER_SESSION existing listeners to negotiate direct WebRTC P2P/TURN
     let inviteCount = 0;
     for (const c of session.listeners) {
-      if (c.readyState === 1 && c.peerId && !c.rtcActive && inviteCount < MAX_P2P_PEERS_PER_SESSION) {
+      if (c.readyState === 1 && c.peerId && !c.rtcActive && !c.rtcInvited && inviteCount < MAX_P2P_PEERS_PER_SESSION) {
+        c.rtcInvited = true;
         inviteCount++;
         try {
           ws.send(JSON.stringify({
@@ -403,6 +434,7 @@ wss.on('connection', (ws, req) => {
 
     ws.on('message', (msg, isBinary) => {
       ws.isAlive = true;
+      ws.missedPongs = 0;
       session.lastActivity = Date.now();
       if (isBinary) {
         if (!Buffer.isBuffer(msg) || msg.length < 10) return;
@@ -415,19 +447,32 @@ wss.on('connection', (ws, req) => {
         // Route Opus/ADPCM/Voice only to non-P2P listeners expecting that stream (zero duplicate bandwidth!)
         const voiceOut = isVoice ? stampVoiceSpeakerId(msg, msg[9] || 1) : msg;
         for (const c of session.listeners) {
-          if (c.readyState !== 1) { session.listeners.delete(c); continue; }
+          if (c.readyState !== 1) {
+            session.listeners.delete(c);
+            if (c.peerId) session.listenersByPeerId.delete(c.peerId);
+            continue;
+          }
           if (c.rtcActive) continue;
           if (isVoice) {
             if (c.bufferedAmount > 96 * 1024) continue;
-            try { c.send(voiceOut, { binary: true }); } catch (_) {}
+            try { c.send(voiceOut, { binary: true }); } catch (_) {
+              session.listeners.delete(c);
+              if (c.peerId) session.listenersByPeerId.delete(c.peerId);
+            }
           } else if (isOpus) {
             if (c.transport !== 'ws_opus') continue;
-            if (c.bufferedAmount > 80 * 1024) continue;
-            try { c.send(msg, { binary: true }); } catch (_) {}
+            if (c.bufferedAmount > 96 * 1024) continue;
+            try { c.send(msg, { binary: true }); } catch (_) {
+              session.listeners.delete(c);
+              if (c.peerId) session.listenersByPeerId.delete(c.peerId);
+            }
           } else if (isAdpcm) {
             if (c.transport !== 'ws_adpcm') continue;
             if (c.bufferedAmount > 96 * 1024) continue;
-            try { c.send(msg, { binary: true }); } catch (_) {}
+            try { c.send(msg, { binary: true }); } catch (_) {
+              session.listeners.delete(c);
+              if (c.peerId) session.listenersByPeerId.delete(c.peerId);
+            }
           }
         }
         return;
@@ -493,6 +538,10 @@ wss.on('connection', (ws, req) => {
       if (session.uplink === ws) {
         session.uplink = null;
         session.live = false;
+        for (const c of session.listeners) {
+          c.rtcInvited = false;
+          c.rtcActive = false;
+        }
         console.log(`[Relay] Uplink closed: session=${session.id}`);
         // Grace period before marking session idle in case host briefly reconnects on Wi-Fi blip
         if (session.disconnectGraceTimer) clearTimeout(session.disconnectGraceTimer);
@@ -511,6 +560,11 @@ wss.on('connection', (ws, req) => {
     try { ws.close(1000, 'Session Expired'); } catch (_) {}
     return;
   }
+  if (session.listeners.size >= MAX_LISTENERS_PER_SESSION) {
+    ws.send(JSON.stringify({ type: 'error', message: 'Session is at maximum listener capacity.' }));
+    try { ws.close(1013, 'Capacity Reached'); } catch (_) {}
+    return;
+  }
 
   const reqTransport = url.searchParams.get('transport') || '';
   ws.transport = (reqTransport === 'ws_adpcm' || !session.opusAvailable) ? 'ws_adpcm' : 'ws_opus';
@@ -518,6 +572,7 @@ wss.on('connection', (ws, req) => {
   ws.speakerId = allocSpeakerId(session);
   ws.peerId = `p_${++session.nextPeerSeq}`;
   ws.rtcActive = false;
+  ws.rtcInvited = false;
   ws.session = session;
   session.lastActivity = Date.now();
   session.listeners.add(ws);
@@ -548,11 +603,13 @@ wss.on('connection', (ws, req) => {
     controlState: session.controlState,
     listenersCount: stats.total
   }));
-  notifyUplinkListenerStats(session);
+  notifyUplinkListenerStats(session, false);
   if (session.uplink && session.uplink.readyState === 1) {
+    // Count BOTH active AND already-invited peers so a 100-person join wave doesn't spam 100 offers!
     let rtcCount = 0;
-    for (const c of session.listeners) { if (c.rtcActive) rtcCount++; }
+    for (const c of session.listeners) { if (c.rtcActive || c.rtcInvited) rtcCount++; }
     if (rtcCount < MAX_P2P_PEERS_PER_SESSION) {
+      ws.rtcInvited = true;
       try {
         session.uplink.send(JSON.stringify({
           type: 'rtc_peer_join',
@@ -569,6 +626,7 @@ wss.on('connection', (ws, req) => {
 
   ws.on('message', (msg, isBinary) => {
     ws.isAlive = true;
+    ws.missedPongs = 0;
     session.lastActivity = Date.now();
     if (isBinary) {
       // Forward listener two-way Talkback voice packets ("SUNLOVOI") with unique speakerId stamped into byte 9
@@ -611,19 +669,15 @@ wss.on('connection', (ws, req) => {
         notifyUplinkListenerStats(session);
       } else if (data.type === 'set_tier' || data.type === 'request_tier' || data.type === 'client_set_tier') {
         if (['realtime', '320k', '128k'].includes(data.tier)) {
-          session.tier = data.tier;
-          for (const c of session.listeners) c.requestedTier = data.tier;
-          const tb = JSON.stringify({
-            type: 'tier_update', sessionId: session.id, tier: data.tier,
-            opusBitrate: tierToBitrate(data.tier), tierLabel: tierToLabel(data.tier), fromClient: true
-          });
-          for (const c of session.listeners) {
-            if (c.readyState === 1) { try { c.send(tb); } catch (_) {} }
-          }
-          if (session.uplink && session.uplink.readyState === 1) {
-            try { session.uplink.send(JSON.stringify({ type: 'set_tier', tier: data.tier })); } catch (_) {}
-          }
-          notifyUplinkListenerStats(session);
+          // Listener tier selection only updates THAT listener's requested stream (prevents 1 of 100+ users hijacking the whole room!)
+          ws.requestedTier = data.tier;
+          try {
+            ws.send(JSON.stringify({
+              type: 'tier_update', sessionId: session.id, tier: data.tier,
+              opusBitrate: tierToBitrate(data.tier), tierLabel: tierToLabel(data.tier), fromClient: true
+            }));
+          } catch (_) {}
+          notifyUplinkListenerStats(session, false);
         }
       } else if (data.type === 'voice_state') {
         const vs = JSON.stringify({
@@ -658,25 +712,35 @@ wss.on('connection', (ws, req) => {
         session.uplink.send(JSON.stringify({ type: 'rtc_peer_leave', sessionId: session.id, peerId: ws.peerId }));
       } catch (_) {}
     }
-    notifyUplinkListenerStats(session);
+    notifyUplinkListenerStats(session, false);
   });
 });
 
-// Keepalive ping (15s) keeps proxies / mobile NATs alive + evicts dead sockets & stale sessions
+// Tolerant keepalive ping (20s interval, terminates ONLY after 4 consecutive missed pongs = 80s!)
+// Prevents false auto-disconnects during brief Wi-Fi blips, mobile tab throttling, or 100+ listener CPU bursts.
 setInterval(() => {
   for (const ws of wss.clients) {
-    if (ws.isAlive === false) { try { ws.terminate(); } catch (_) {} continue; }
+    if (ws.isAlive === false) {
+      ws.missedPongs = (ws.missedPongs || 0) + 1;
+      if (ws.missedPongs >= 4) {
+        try { ws.terminate(); } catch (_) {}
+        continue;
+      }
+    } else {
+      ws.missedPongs = 0;
+    }
     ws.isAlive = false;
     try { ws.ping(); } catch (_) {}
   }
   const now = Date.now();
   for (const [id, s] of sessions) {
     if (!s.uplink && s.listeners.size === 0 && (now - s.lastActivity) > 2 * 60 * 60 * 1000) {
+      if (s.statsNotifyTimer) { clearTimeout(s.statsNotifyTimer); s.statsNotifyTimer = null; }
       sessions.delete(id);
     }
   }
-}, 15000);
+}, 20000);
 
 server.listen(PORT, '0.0.0.0', () => {
-  console.log(`[SUN LO Cloud Relay v1.0.0] Listening on port ${PORT}`);
+  console.log(`[SUN LO Cloud Relay v1.2.0] Listening on port ${PORT} (maxListeners=${MAX_LISTENERS_PER_SESSION})`);
 });

@@ -34,7 +34,7 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '3.5.0';
+const SERVER_VERSION = '3.5.1';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
@@ -298,6 +298,10 @@ function expireSession(sessionId) {
   session.adpcmBatchBytes = 0;
   session.adpcmRemainder = Buffer.alloc(0);
 
+  if (session.relayPingTimer) {
+    clearInterval(session.relayPingTimer);
+    session.relayPingTimer = null;
+  }
   if (session.relayReconnectTimer) {
     clearTimeout(session.relayReconnectTimer);
     session.relayReconnectTimer = null;
@@ -1035,11 +1039,32 @@ function ensureRelayUplink(session) {
   }
   session.relayUplink = ws;
   ws.isAlive = true;
+  ws.missedPongs = 0;
 
-  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('pong', () => { ws.isAlive = true; ws.missedPongs = 0; });
+  ws.on('ping', () => { ws.isAlive = true; ws.missedPongs = 0; });
+
+  if (session.relayPingTimer) clearInterval(session.relayPingTimer);
+  session.relayPingTimer = setInterval(() => {
+    if (session.relayUplink !== ws || ws.readyState !== 1) return;
+    if (ws.isAlive === false) {
+      ws.missedPongs = (ws.missedPongs || 0) + 1;
+      if (ws.missedPongs >= 4) {
+        console.warn(`[Relay Uplink] Zombie socket detected (${session.id}) — forcing clean reconnect.`);
+        try { ws.terminate(); } catch (_) {}
+        return;
+      }
+    } else {
+      ws.missedPongs = 0;
+    }
+    ws.isAlive = false;
+    try { ws.ping(); } catch (_) {}
+  }, 15000);
 
   ws.on('open', () => {
-    session.relayBackoffMs = 1000;
+    ws.isAlive = true;
+    ws.missedPongs = 0;
+    session.relayBackoffMs = 500;
     console.log(`[Relay Uplink] Connected session=${session.id} -> ${configuredRelayUrl}`);
     try {
       ws.send(JSON.stringify({
@@ -1056,6 +1081,7 @@ function ensureRelayUplink(session) {
 
   ws.on('message', (msg, isBinary) => {
     ws.isAlive = true;
+    ws.missedPongs = 0;
     if (isBinary) {
       // Remote listener two-way Talkback voice ("SUNLOVOI") -> forward to local broadcaster WebView!
       if (Buffer.isBuffer(msg) && msg.length >= 18 && msg.length <= 4096 &&
@@ -1137,10 +1163,14 @@ function ensureRelayUplink(session) {
   });
 
   ws.on('close', () => {
+    if (session.relayPingTimer) {
+      clearInterval(session.relayPingTimer);
+      session.relayPingTimer = null;
+    }
     if (session.relayUplink === ws) session.relayUplink = null;
     if (session.expired || isShuttingDown) return;
-    const delay = Math.min(6000, session.relayBackoffMs);
-    session.relayBackoffMs = Math.min(6000, Math.round(delay * 1.5));
+    const delay = Math.min(4000, session.relayBackoffMs || 500);
+    session.relayBackoffMs = Math.min(4000, Math.round(delay * 1.5));
     session.relayReconnectTimer = setTimeout(() => {
       session.relayReconnectTimer = null;
       ensureRelayUplink(session);
@@ -1265,8 +1295,15 @@ function handleOggOpusChunk(session, tierKey, chunk) {
             tier.opusHead = pkt;
           } else if (!isTags) {
             tier.packetBatch.push(pkt);
-            // Flush EVERY single 20ms Opus frame immediately (cuts 20ms of batching delay!)
-            flushOpusBatch(tier, session, tierKey);
+            // Adaptive batching: 1 frame (20ms) for ultra-low latency (<20 listeners);
+            // 2 frames (40ms) when 20+ listeners join — cuts Render CPU/syscalls in half!
+            const totalAudience = (session.relayStats && session.relayStats.total) || 0;
+            const batchTarget = totalAudience >= 20 ? 2 : 1;
+            if (tier.packetBatch.length >= batchTarget) {
+              flushOpusBatch(tier, session, tierKey);
+            } else if (!tier.batchTimer) {
+              tier.batchTimer = setTimeout(() => flushOpusBatch(tier, session, tierKey), 28);
+            }
           }
         }
       }
@@ -1872,12 +1909,12 @@ const tcpServer = net.createServer((socket) => {
 
       clearTimeout(boundSession.disconnectTimer);
       boundSession.disconnectTimer = setTimeout(() => {
-        // Only auto-expire if BOTH TCP audio socket AND broadcaster UI WebSocket are gone
+        // Only auto-expire if BOTH TCP audio socket AND broadcaster UI WebSocket are gone for 2 full minutes
         if (!boundSession.tcpSocket && boundSession.active && !hasActiveBroadcasterWs(boundSession)) {
-          console.log(`[TCP Ingest] Session ${boundSession.id} idle timeout reached. Expiring session.`);
+          console.log(`[TCP Ingest] Session ${boundSession.id} idle timeout reached (120s). Expiring session.`);
           expireSession(boundSession.id);
         }
-      }, 10000);
+      }, 120000);
     }
   });
 
@@ -2330,6 +2367,7 @@ wss.on('connection', (ws, req) => {
   ws.session = session;
   ws.isBroadcaster = isBroadcaster;
   ws.isAlive = true;
+  ws.missedPongs = 0;
   ws.clientHost = hostHdr;
   ws.transport = isBroadcaster
     ? 'broadcaster'
@@ -2446,10 +2484,12 @@ wss.on('connection', (ws, req) => {
     }
   }
 
-  ws.on('pong', () => { ws.isAlive = true; });
+  ws.on('pong', () => { ws.isAlive = true; ws.missedPongs = 0; });
+  ws.on('ping', () => { ws.isAlive = true; ws.missedPongs = 0; });
 
   ws.on('message', (message, isBinary) => {
     ws.isAlive = true;
+    ws.missedPongs = 0;
     if (isBinary) {
       // Dedicated low-latency two-way Talkback voice relay ("SUNLOVOI", ~67 kbps mono ADPCM per speaker)
       if (Buffer.isBuffer(message) && message.length >= 18 && message.length <= 4096 &&
@@ -2613,17 +2653,23 @@ wss.on('connection', (ws, req) => {
   });
 });
 
-// Keepalive ping on WS sockets so mobile NATs and edge proxies never silently freeze sockets
+// Tolerant keepalive ping (25s interval, terminates ONLY after 4 missed pongs = 100s!)
+// Prevents DAW plugin WKWebView/WebView2 throttling from disconnecting the host broadcaster!
 setInterval(() => {
   for (const ws of wss.clients) {
     if (ws.isAlive === false) {
-      try { ws.terminate(); } catch (_) {}
-      continue;
+      ws.missedPongs = (ws.missedPongs || 0) + 1;
+      if (ws.missedPongs >= 4) {
+        try { ws.terminate(); } catch (_) {}
+        continue;
+      }
+    } else {
+      ws.missedPongs = 0;
     }
     ws.isAlive = false;
     try { ws.ping(); } catch (_) {}
   }
-}, 20000);
+}, 25000);
 
 // Live MP3 Stream Endpoint with Session Isolation (HTTP Fallback)
 app.get('/stream', (req, res) => {
