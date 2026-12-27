@@ -104,6 +104,8 @@
   let fallbackPendingChunks = [];
   let fallbackPendingBytes = 0;
   let lastAudioPacketMs = 0;
+  let lastServerMsgMs = 0;
+  let lastUiPaintMs = 0;
   let audioPacketCount = 0;
   let hostTcpLive = false;
   const footerStatusEl = document.querySelector('.console-footer .footer-left .sub-label');
@@ -1159,7 +1161,7 @@
       const routeTag = rtcActive
         ? (rtcRouteType || 'P2P')
         : (isRemoteHost ? 'RELAY' : 'LAN');
-      footerStatusEl.textContent = `v3.5.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
+      footerStatusEl.textContent = `v3.5.1 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 
@@ -1550,6 +1552,7 @@
 
   function handleServerBinaryPacket(arrayBuffer) {
     if (!(arrayBuffer instanceof ArrayBuffer)) return;
+    lastServerMsgMs = performance.now();
     if (voiceChat && voiceChat.handleBinary(arrayBuffer)) {
       return;
     }
@@ -1588,10 +1591,15 @@
       }
       playStreamingPcmChunk(arrayBuffer, 48000);
     }
-    updateReceiverConnectionUi();
+    const nowUi = performance.now();
+    if (nowUi - lastUiPaintMs >= 250) {
+      lastUiPaintMs = nowUi;
+      updateReceiverConnectionUi();
+    }
   }
 
   function handleServerJsonString(rawJson, fromP2p) {
+    lastServerMsgMs = performance.now();
     try {
       const data = JSON.parse(rawJson);
       if (data.type === 'session_expired') {
@@ -1737,6 +1745,7 @@
       activeWs.onopen = () => {
         if (connectTimeoutTimer) { clearTimeout(connectTimeoutTimer); connectTimeoutTimer = null; }
         reconnectAttempts = 0;
+        lastServerMsgMs = performance.now();
         isPlaying = true;
         isConnectedAndListening = true;
         if (rackStatusDot) {
@@ -1754,10 +1763,17 @@
 
         if (pingInterval) clearInterval(pingInterval);
         pingInterval = setInterval(() => {
+          const nowPerf = performance.now();
+          // Zombie-socket detection: if nothing arrived from server for 45s while OPEN, force clean reconnect
+          if (ws === activeWs && ws.readyState === WebSocket.OPEN && lastServerMsgMs > 0 && (nowPerf - lastServerMsgMs) > 45000) {
+            console.warn('[SUN LO Receiver] Connection went silent for 45s — reconnecting cleanly...');
+            try { ws.close(); } catch (_) {}
+            return;
+          }
           if (rtcActive && rtcDc && rtcDc.readyState === 'open') {
-            try { rtcDc.send(JSON.stringify({ type: 'ping', clientTime: performance.now() })); } catch (_) {}
+            try { rtcDc.send(JSON.stringify({ type: 'ping', clientTime: nowPerf })); } catch (_) {}
           } else if (ws && ws.readyState === WebSocket.OPEN) {
-            ws.send(JSON.stringify({ type: 'ping', clientTime: performance.now() }));
+            ws.send(JSON.stringify({ type: 'ping', clientTime: nowPerf }));
           }
           // Watchdog: recover if MSE audio element stalls or gets paused while audio packets flow
           if (activeTransport === 'ws_mp3' && isConnectedAndListening && audioUnlockedByUser && mp3AudioEl &&
@@ -1786,9 +1802,7 @@
             }
           }
           updateReceiverConnectionUi();
-        }, 1500);
-
-        activeWs.send(JSON.stringify({ type: 'set_tier', tier: audioTier }));
+        }, 3000);
       };
 
       activeWs.onmessage = (event) => {
@@ -1820,7 +1834,9 @@
         }
         if (isConnectedAndListening && !sessionIsExpired) {
           reconnectAttempts++;
-          const waitMs = Math.min(6000, 1200 + reconnectAttempts * 800);
+          // Jittered fast reconnect prevents 100+ clients thundering-herding Render at once!
+          const jitter = Math.floor(Math.random() * 900);
+          const waitMs = Math.min(3500, 600 + reconnectAttempts * 450) + jitter;
           if (connectBtnText) connectBtnText.textContent = 'RECONNECTING...';
           reconnectTimer = setTimeout(() => {
             if (isConnectedAndListening && !sessionIsExpired) startWebSocket(connectedStreamUrl);
@@ -2532,6 +2548,17 @@
         }
       })
     : null;
+
+  window.addEventListener('online', () => {
+    if (isConnectedAndListening && !sessionIsExpired && (!ws || ws.readyState !== WebSocket.OPEN)) {
+      startWebSocket(connectedStreamUrl);
+    }
+  });
+  document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && isConnectedAndListening && !sessionIsExpired && (!ws || ws.readyState !== WebSocket.OPEN)) {
+      startWebSocket(connectedStreamUrl);
+    }
+  });
 
   animateMeters();
 
