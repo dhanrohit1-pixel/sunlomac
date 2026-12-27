@@ -27,8 +27,9 @@
   })();
 
   let audioTier = 'realtime'; // 'realtime' (<40ms Lossless), '320k' (Studio HQ), '128k' (Fast Eco)
-  let jitterBufferMs = isRemoteHost ? 80 : 50;
+  let jitterBufferMs = isRemoteHost ? 130 : 60;
   let userAdjustedBuffer = false;
+  let lastOpusSeq = null;
   let serverCfStatus = '';
   let serverCfError = '';
   let workletStats = { bufMs: 0, underruns: 0, targetMs: jitterBufferMs };
@@ -127,7 +128,7 @@
         this.lastOutR = 0;
         this.inputSampleRate = 48000.0;
         this.baseRatio = this.inputSampleRate / sampleRate;
-        this.targetFrames = 3840; // 80ms @ 48kHz default (trimmed down to 50ms on direct P2P!)
+        this.targetFrames = 6240; // 130ms @ 48kHz default (auto-trims to 80ms P2P / 110ms TURN!)
         this.adaptiveBonusFrames = 0;
         this.underruns = 0;
         this.stableBlocks = 0;
@@ -196,7 +197,7 @@
                 this.avail = 0;
               }
               this.phase = 0;
-              this.fadeGain = Math.min(this.fadeGain, 0.25);
+              this.fadeGain = 0; // clean 10ms fade-in prevents audible trim click
             }
 
             for (let i = 0; i < frames; i++) {
@@ -228,13 +229,13 @@
                 this.avail = 0;
               }
               this.phase = 0;
-              this.fadeGain = Math.min(this.fadeGain, 0.25);
+              this.fadeGain = 0;
             } else if (this.avail > maxAllowed) {
               const trim = this.avail - effectiveTarget;
               this.readIdx = (this.readIdx + trim) % this.cap;
               this.avail -= trim;
               this.phase = 0;
-              this.fadeGain = Math.min(this.fadeGain, 0.25);
+              this.fadeGain = 0;
             }
 
             for (let i = 0; i < frames; i++) {
@@ -815,9 +816,19 @@
       }
       return;
     }
-    if (dec.decodeQueueSize > 16) return;
+    if (dec.decodeQueueSize > 10) return;
     const view = new DataView(bytes.buffer, bytes.byteOffset, bytes.byteLength);
     const pktCount = view.getUint8(8);
+    const seq = view.getUint32(10, true);
+    // Strict monotonic sequence guard: silently drop late/duplicate out-of-order packets
+    // (accepts restarts if gap jumps wildly backward, e.g. host reconnected / new FFmpeg encoder)
+    if (lastOpusSeq !== null) {
+      const diff = (seq - lastOpusSeq) | 0;
+      if (diff <= 0 && diff > -500) {
+        return; // Late or duplicate frame — never feed backwards into Opus AudioDecoder!
+      }
+    }
+    lastOpusSeq = seq;
     let off = 14;
     for (let i = 0; i < pktCount; i++) {
       if (off + 2 > bytes.length) break;
@@ -1161,7 +1172,7 @@
       const routeTag = rtcActive
         ? (rtcRouteType || 'P2P')
         : (isRemoteHost ? 'RELAY' : 'LAN');
-      footerStatusEl.textContent = `v3.5.1 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
+      footerStatusEl.textContent = `v3.5.2 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 
@@ -1204,19 +1215,10 @@
 
   let isReceivingRemoteUpdate = false;
 
-  // Dispatch parameter changes to server & JUCE host if available
-  function dispatchParamChange(id, value) {
+  // Listener EQ / Pan / Mute / Swap / Buffer controls stay strictly LOCAL to this listener's ears.
+  // Never broadcast them to the host DAW plugin or other 100+ listeners!
+  function dispatchParamChange(_id, _value) {
     if (isReceivingRemoteUpdate) return;
-    if (window.__JUCE__ && window.__JUCE__.backend && typeof window.__JUCE__.backend.emitEvent === 'function') {
-      try {
-        window.__JUCE__.backend.emitEvent('paramChange', { id, value });
-      } catch (_) {}
-    }
-    if (ws && ws.readyState === WebSocket.OPEN) {
-      try {
-        ws.send(JSON.stringify({ type: 'param_change', id, value }));
-      } catch (_) {}
-    }
   }
 
   // -------------------------------------------------------------------------
@@ -1438,7 +1440,7 @@
 
   function applyAutoBufferForRoute(route) {
     if (userAdjustedBuffer) return;
-    const nextMs = route === 'P2P' ? 50 : (route === 'TURN' ? 70 : (isRemoteHost ? 80 : 50));
+    const nextMs = route === 'P2P' ? 80 : (route === 'TURN' ? 110 : (isRemoteHost ? 130 : 60));
     if (jitterBufferMs !== nextMs) {
       jitterBufferMs = nextMs;
       if (typeof ctrlBuffer !== 'undefined' && ctrlBuffer && typeof ctrlBuffer.setVal === 'function') {
@@ -1633,6 +1635,7 @@
 
       if (data.type === 'handshake') {
         hostTcpLive = Boolean(data.live);
+        lastOpusSeq = null;
         if (data.peerId) rtcPeerId = String(data.peerId);
         if (typeof data.ffmpegAvailable === 'boolean') serverHasFfmpeg = data.ffmpegAvailable;
         if (typeof data.opusAvailable === 'boolean') serverHasOpus = data.opusAvailable;
@@ -1653,10 +1656,7 @@
         }
         if (data.tier) applyTierFromRemote(data.tier, data.tierLabel);
         if (data.controlState) {
-          for (const k of Object.keys(data.controlState)) {
-            if (k === 'bufferMs' && isRemoteHost) continue;
-            applyControlState(k, data.controlState[k]);
-          }
+          // Do not double-apply host plugin DSP knobs (pan/lowCut/air/mute/swap) onto already-processed audio!
         }
         updateReceiverConnectionUi();
       } else if (data.type === 'transport_fallback') {
@@ -1694,7 +1694,8 @@
       } else if (data.type === 'voice_state') {
         if (voiceChat) voiceChat.handleState(data);
       } else if (data.type === 'param_change') {
-        applyControlState(data.id, data.value);
+        // Ignore remote param_change broadcasts on listeners so nobody else's knobs affect your ears
+        return;
       }
     } catch (_) {}
   }
@@ -2163,7 +2164,7 @@
     }
   }, 'lowCut');
 
-  const ctrlBuffer = bindRotaryKnob(knobBuffer, valBuffer, 20, 600, isRemoteHost ? 80 : 50, (v) => `${Math.round(v)} ms`, (v, fromUser) => {
+  const ctrlBuffer = bindRotaryKnob(knobBuffer, valBuffer, 20, 600, isRemoteHost ? 130 : 60, (v) => `${Math.round(v)} ms`, (v, fromUser) => {
     jitterBufferMs = Math.round(v);
     if (fromUser === true) userAdjustedBuffer = true;
     syncWorkletConfig();

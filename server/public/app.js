@@ -600,6 +600,8 @@
   }
 
   function applyParamFromRemote(id, value) {
+    // Inside the host DAW plugin, never let remote network events hijack the studio's PAN/MUTE/SWAP/EQ knobs!
+    if (isPluginHost) return;
     isReceivingRemoteUpdate = true;
     try {
       if (id === 'lowCut' && ctrlLowCut) ctrlLowCut.setVal(value, false);

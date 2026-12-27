@@ -341,7 +341,7 @@ app.get('/health', (_req, res) => {
     status: 'ok',
     app: 'SUN LO',
     role: 'cloud-relay',
-    version: '1.2.0',
+    version: '1.3.0',
     webrtcSignaling: true,
     turnEnabled: Boolean(CF_TURN_KEY_ID && CF_TURN_API_TOKEN),
     sessions: sessions.size,
@@ -692,14 +692,9 @@ wss.on('connection', (ws, req) => {
           if (peer !== ws && peer.readyState === 1) { try { peer.send(vs); } catch (_) {} }
         }
       } else if (data.type === 'param_change') {
-        if (data.id && Object.prototype.hasOwnProperty.call(session.controlState, data.id)) {
-          session.controlState[data.id] = data.value;
-        }
-        const pm = JSON.stringify({ type: 'param_change', sessionId: session.id, id: data.id, value: data.value, sender: 'client' });
-        if (session.uplink && session.uplink.readyState === 1) { try { session.uplink.send(pm); } catch (_) {} }
-        for (const peer of session.listeners) {
-          if (peer !== ws && peer.readyState === 1) { try { peer.send(pm); } catch (_) {} }
-        }
+        // Ignore remote listener param_change — listener EQ/pan/mute/buffer controls are personal
+        // so one of 100+ listeners can NEVER pan, mute, or swap audio for the host or other listeners!
+        return;
       }
     } catch (_) {}
   });

@@ -34,7 +34,7 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '3.5.1';
+const SERVER_VERSION = '3.5.2';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
@@ -210,6 +210,7 @@ function createSession(sessionId) {
         packetBatch: [],
         batchTimer: null,
         opusHead: null,
+        seq: 0,
         startMs: Date.now()
       });
       return {
@@ -849,8 +850,9 @@ async function startHostP2pPeer(session, joinMsg) {
   let dc;
   try {
     pc = new weriftLib.RTCPeerConnection({ iceServers });
-    // Unordered, unreliable UDP DataChannel = zero TCP head-of-line blocking!
-    dc = pc.createDataChannel('sunlo', { ordered: false, maxRetransmits: 0 });
+    // Strict in-order + 0 retries (SCTP partial reliability):
+    // prevents out-of-order Opus/ADPCM packet glitches while avoiding TCP head-of-line lag!
+    dc = pc.createDataChannel('sunlo', { ordered: true, maxRetransmits: 0 });
   } catch (err) {
     console.warn(`[WebRTC P2P] Failed to create peer ${peerId}:`, err && err.message);
     return;
@@ -992,13 +994,8 @@ async function startHostP2pPeer(session, joinMsg) {
           broadcastJsonToP2pPeers(session, vs, peerId);
           if (session.relayUplink && session.relayUplink.readyState === 1) { try { session.relayUplink.send(vs); } catch (_) {} }
         } else if (data.type === 'param_change') {
-          if (data.id && Object.prototype.hasOwnProperty.call(session.controlState, data.id)) {
-            session.controlState[data.id] = data.value;
-          }
-          const pm = JSON.stringify({ type: 'param_change', sessionId: session.id, id: data.id, value: data.value, sender: 'client' });
-          for (const c of session.wsClients) { if (c.readyState === 1) { try { c.send(pm); } catch (_) {} } }
-          broadcastJsonToP2pPeers(session, pm, peerId);
-          if (session.relayUplink && session.relayUplink.readyState === 1) { try { session.relayUplink.send(pm); } catch (_) {} }
+          // Keep listener EQ/pan/mute/buffer controls strictly local (never hijack host or other listeners!)
+          return;
         }
       } catch (_) {}
     }
@@ -1136,13 +1133,8 @@ function ensureRelayUplink(session) {
           if (c.readyState === 1) { try { c.send(out); } catch (_) {} }
         }
       } else if (data.type === 'param_change') {
-        if (data.id && Object.prototype.hasOwnProperty.call(session.controlState, data.id)) {
-          session.controlState[data.id] = data.value;
-        }
-        const out = JSON.stringify({ type: 'param_change', sessionId: session.id, id: data.id, value: data.value, sender: 'client' });
-        for (const c of session.wsClients) {
-          if (c.readyState === 1) { try { c.send(out); } catch (_) {} }
-        }
+        // Ignore remote listener param_change from relay (prevents accidental panning/muting on host!)
+        return;
       } else if (data.type === 'set_tier' && ['realtime', '320k', '128k'].includes(data.tier)) {
         session.streamTier = data.tier;
         const tb = JSON.stringify({
@@ -1208,9 +1200,10 @@ function flushOpusBatch(tier, session, tierKey) {
   for (const p of pkts) bodyBytes += 2 + p.length;
   const frame = Buffer.allocUnsafe(14 + bodyBytes);
   WS_MAGIC_OPUS.copy(frame, 0);
+  tier.seq = ((tier.seq || 0) + 1) >>> 0;
   frame.writeUInt8(pkts.length, 8);
   frame.writeUInt8(CHANNELS, 9);
-  frame.writeUInt32LE((Date.now() - tier.startMs) >>> 0, 10);
+  frame.writeUInt32LE(tier.seq, 10);
   let off = 14;
   for (const p of pkts) {
     frame.writeUInt16LE(p.length, off);
@@ -1363,7 +1356,7 @@ function spawnOpusTranscoder(session, tierKey) {
     '-b:a', tier.bitrate,
     '-vbr', 'on',
     '-application', 'audio',
-    '-compression_level', '10',
+    '-compression_level', '5',
     '-frame_duration', '20',
     '-page_duration', '20000',
     '-flush_packets', '1',
@@ -2608,6 +2601,8 @@ wss.on('connection', (ws, req) => {
             try { session.relayUplink.send(voiceStateMsg); } catch (_) {}
           }
         } else if (data.type === 'param_change') {
+          // Only host broadcaster updates session state; remote listeners keep EQ/pan/mute/buffer local!
+          if (!ws.isBroadcaster) return;
           if (data.id && Object.prototype.hasOwnProperty.call(session.controlState, data.id)) {
             session.controlState[data.id] = data.value;
           }
