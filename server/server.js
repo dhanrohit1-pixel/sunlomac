@@ -34,11 +34,20 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '3.5.2';
+const SERVER_VERSION = '3.6.0';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
 const CHANNELS = parseInt(process.env.CHANNELS || '2', 10);
+
+// Pure-JS/WASM libopus 1.4 encoder (ZERO FFmpeg pipe buffering, exact 20.0ms frame pacing!)
+let OpusScriptLib = null;
+try {
+  OpusScriptLib = require('opusscript');
+  console.log('[Codec Engine] opusscript (libopus 1.4 WASM) loaded — exact 20ms zero-burst Opus ENABLED!');
+} catch (_) {
+  console.log('[Codec Engine] opusscript not installed — falling back to FFmpeg libopus pipe.');
+}
 
 // Optional pure-JS WebRTC engine (werift) for direct P2P / Global TURN UDP streaming
 let weriftLib = null;
@@ -205,6 +214,8 @@ function createSession(sessionId) {
         name,
         wsListeners: new Set(),
         ffmpeg: null,
+        opusEnc: null,
+        opusPcmRem: Buffer.alloc(0),
         oggRemainder: Buffer.alloc(0),
         pageCount: 0,
         packetBatch: [],
@@ -346,6 +357,11 @@ function expireSession(sessionId) {
       } catch (_) {}
       tier.ffmpeg = null;
     }
+    if (tier.opusEnc) {
+      try { tier.opusEnc.delete(); } catch (_) {}
+      tier.opusEnc = null;
+    }
+    tier.opusPcmRem = Buffer.alloc(0);
     for (const res of (tier.listeners || [])) {
       try {
         if (!res.headersSent) {
@@ -670,7 +686,24 @@ function detectFfmpegAvailability() {
   if (process.env.DISABLE_OPUS === '1') {
     opusAvailable = false;
     console.log('[Codec Engine] DISABLE_OPUS=1 set — ws_opus disabled.');
-  } else {
+  } else if (OpusScriptLib) {
+    try {
+      const testEnc = new OpusScriptLib(SAMPLE_RATE, CHANNELS, OpusScriptLib.Application.AUDIO);
+      testEnc.setBitrate(256000);
+      const outPkt = testEnc.encode(Buffer.alloc(960 * 4), 960);
+      testEnc.delete();
+      if (outPkt && outPkt.length > 0) {
+        opusAvailable = true;
+        console.log(`[Codec Engine] opusscript libopus 1.4 verified (${outPkt.length}B) — ZERO-BURST exact 20ms ws_opus ENABLED!`);
+      } else {
+        throw new Error('empty opusscript output');
+      }
+    } catch (err) {
+      console.warn('[Codec Engine] opusscript probe failed, trying FFmpeg libopus:', err && err.message);
+      OpusScriptLib = null;
+    }
+  }
+  if (!opusAvailable && process.env.DISABLE_OPUS !== '1') {
     try {
       const oggOut = execFileSync(ffmpegResolvedPath, [
         '-loglevel', 'error',
@@ -828,12 +861,60 @@ function getP2pAdpcmWant(session) {
 
 function ensureOpusTranscoderForP2p(session) {
   if (!opusAvailable || !session || !session.p2pPeers) return;
+  if (OpusScriptLib) return; // opusscript runs synchronously per chunk — no FFmpeg spawn needed!
   for (const key of ['opus_eco', 'opus_hq', 'opus_master']) {
     if (getP2pOpusWant(session, key)) {
       const tier = session.streamTiers[key];
       if (tier && !tier.ffmpeg) spawnOpusTranscoder(session, key);
     }
   }
+}
+
+function feedOpusScriptChunk(session, tierKey, alignedChunk) {
+  const tier = session.streamTiers[tierKey];
+  if (!tier || !OpusScriptLib) return;
+  if (!tier.opusEnc) {
+    try {
+      const bps = parseInt(tier.bitrate, 10) * 1000 || 256000;
+      const enc = new OpusScriptLib(SAMPLE_RATE, CHANNELS, OpusScriptLib.Application.AUDIO);
+      enc.setBitrate(bps);
+      tier.opusEnc = enc;
+      tier.opusPcmRem = Buffer.alloc(0);
+      tier.startMs = Date.now();
+    } catch (err) {
+      console.error(`[opusscript Init Error - ${session.id} ${tierKey}]`, err && err.message);
+      OpusScriptLib = null;
+      return;
+    }
+  }
+
+  const FRAME_BYTES = 960 * 2 * CHANNELS; // 960 frames @ 48kHz stereo s16le = 3840 bytes = exact 20.0ms!
+  let buf = tier.opusPcmRem && tier.opusPcmRem.length > 0
+    ? Buffer.concat([tier.opusPcmRem, alignedChunk])
+    : alignedChunk;
+  let off = 0;
+  const totalAudience = (session.relayStats && session.relayStats.total) || 0;
+  const batchTarget = totalAudience >= 20 ? 2 : 1;
+
+  while (off + FRAME_BYTES <= buf.length) {
+    const slice = buf.subarray(off, off + FRAME_BYTES);
+    off += FRAME_BYTES;
+    try {
+      const encoded = tier.opusEnc.encode(slice, 960);
+      if (encoded && encoded.length > 0) {
+        tier.packetBatch.push(Buffer.from(encoded));
+        if (tier.packetBatch.length >= batchTarget) {
+          flushOpusBatch(tier, session, tierKey);
+        } else if (!tier.batchTimer) {
+          tier.batchTimer = setTimeout(() => flushOpusBatch(tier, session, tierKey), 28);
+        }
+      }
+    } catch (err) {
+      console.warn(`[opusscript Encode Error - ${session.id} ${tierKey}]`, err && err.message);
+      break;
+    }
+  }
+  tier.opusPcmRem = off < buf.length ? Buffer.from(buf.subarray(off)) : Buffer.alloc(0);
 }
 
 async function startHostP2pPeer(session, joinMsg) {
@@ -1886,10 +1967,19 @@ const tcpServer = net.createServer((socket) => {
         const tier = session.streamTiers[key];
         const needed = tier && ((tier.wsListeners && tier.wsListeners.size > 0) || getRelayOpusWant(session, key) || getP2pOpusWant(session, key));
         if (needed) {
-          if (!tier.ffmpeg) spawnOpusTranscoder(session, key);
-          if (tier.ffmpeg && tier.ffmpeg.stdin && !tier.ffmpeg.stdin.destroyed) {
-            try { tier.ffmpeg.stdin.write(alignedChunk); } catch (_) {}
+          if (OpusScriptLib) {
+            feedOpusScriptChunk(session, key, alignedChunk);
+          } else {
+            if (!tier.ffmpeg) spawnOpusTranscoder(session, key);
+            if (tier.ffmpeg && tier.ffmpeg.stdin && !tier.ffmpeg.stdin.destroyed) {
+              try { tier.ffmpeg.stdin.write(alignedChunk); } catch (_) {}
+            }
           }
+        } else if (tier && tier.opusEnc) {
+          // Free WASM encoder cleanly when nobody is listening to this tier
+          try { tier.opusEnc.delete(); } catch (_) {}
+          tier.opusEnc = null;
+          tier.opusPcmRem = Buffer.alloc(0);
         }
       }
     }

@@ -817,10 +817,10 @@ void MasterStreamerAudioProcessor::processStereoPipeline(float* left, float* rig
                 bufferedResampleFrames += copyCount;
             }
 
-            if (bufferedResampleFrames >= 4)
+            if (bufferedResampleFrames >= 12)
             {
-                // Leave a 2-sample safety margin so GenericInterpolator never reads past valid buffered input
-                const int usableIn = bufferedResampleFrames - 2;
+                // Leave an 8-sample safety margin so 4-point LagrangeInterpolator never reads past valid buffered input
+                const int usableIn = bufferedResampleFrames - 8;
                 const int maxOutFrames = preallocatedResampledBuffer.getNumSamples();
                 const int toProduce = (std::min)(maxOutFrames,
                     static_cast<int>(std::floor(static_cast<double>(usableIn) / resamplingSpeedRatio)));
