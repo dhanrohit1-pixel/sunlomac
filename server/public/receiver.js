@@ -1172,7 +1172,7 @@
       const routeTag = rtcActive
         ? (rtcRouteType || 'P2P')
         : (isRemoteHost ? 'RELAY' : 'LAN');
-      footerStatusEl.textContent = `v3.5.2 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
+      footerStatusEl.textContent = `v3.6.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 
