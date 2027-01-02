@@ -80,7 +80,7 @@ rsync -a \
     "$ROOT_DIR/server/" "$STAGE_SVR/"
 
 # Install production Node deps if missing
-if [ ! -d "$STAGE_SVR/node_modules/ws" ]; then
+if [ ! -d "$STAGE_SVR/node_modules/express" ] || [ ! -d "$STAGE_SVR/node_modules/ws" ] || [ ! -d "$STAGE_SVR/node_modules/werift" ] || [ ! -d "$STAGE_SVR/node_modules/opusscript" ]; then
     (cd "$STAGE_SVR" && npm install --omit=dev --no-audit --no-fund)
 fi
 
