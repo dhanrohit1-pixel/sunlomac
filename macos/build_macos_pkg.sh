@@ -100,7 +100,7 @@ rsync -a \
 mkdir -p "$STAGE_SVR/bin"
 
 # Install production npm dependencies cleanly when node_modules isn't committed in git
-if [ ! -d "$STAGE_SVR/node_modules/express" ] || [ ! -d "$STAGE_SVR/node_modules/ws" ]; then
+if [ ! -d "$STAGE_SVR/node_modules/express" ] || [ ! -d "$STAGE_SVR/node_modules/ws" ] || [ ! -d "$STAGE_SVR/node_modules/werift" ] || [ ! -d "$STAGE_SVR/node_modules/opusscript" ]; then
     echo "  Installing Node production dependencies..."
     if [ -f "$STAGE_SVR/package-lock.json" ]; then
         (cd "$STAGE_SVR" && npm ci --omit=dev)
