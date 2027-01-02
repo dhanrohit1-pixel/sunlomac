@@ -34,7 +34,7 @@ cfDnsResolver.setServers(['1.1.1.1', '1.0.0.1']);
 const googleDnsResolver = new dns.promises.Resolver();
 googleDnsResolver.setServers(['8.8.8.8', '8.8.4.4']);
 
-const SERVER_VERSION = '3.6.0';
+const SERVER_VERSION = '3.6.1';
 const TCP_PORT = parseInt(process.env.TCP_PORT || '9000', 10);
 const HTTP_PORT = parseInt(process.env.HTTP_PORT || '3000', 10);
 const SAMPLE_RATE = parseInt(process.env.SAMPLE_RATE || '48000', 10);
@@ -781,12 +781,13 @@ function fetchIceServersForHost() {
                 }
               }
               if (clean.length > 0) {
+                const isTurn = Boolean(parsed.turnEnabled);
                 hostIceCache = {
-                  expiresAt: Date.now() + 30 * 60 * 1000,
+                  expiresAt: Date.now() + (isTurn ? 30 * 60 * 1000 : 30 * 1000),
                   iceServers: clean,
-                  turnEnabled: Boolean(parsed.turnEnabled)
+                  turnEnabled: isTurn
                 };
-                if (parsed.turnEnabled) {
+                if (isTurn) {
                   console.log(`[WebRTC TURN] Global Cloudflare TURN active (${clean.length} ICE URLs).`);
                 }
                 return resolve(clean);
@@ -947,6 +948,12 @@ async function startHostP2pPeer(session, joinMsg) {
     pc,
     dc,
     ready: false,
+    offerSent: false,
+    earlyIce: [],
+    remoteDescSet: false,
+    pendingRemoteIce: [],
+    rxIceCount: 0,
+    txIceCount: 0,
     timeoutTimer: null
   };
   session.p2pPeers.set(peerId, peer);
@@ -954,19 +961,26 @@ async function startHostP2pPeer(session, joinMsg) {
   // Clean up if ICE never completes within 12s (listener stays seamlessly on WS relay)
   peer.timeoutTimer = setTimeout(() => {
     if (!peer.ready && session.p2pPeers.get(peerId) === peer) {
-      console.log(`[WebRTC P2P] Peer ${peerId} timed out — staying on WS relay.`);
+      console.log(`[WebRTC P2P] Peer ${peerId} timed out (ice=${pc.iceConnectionState} conn=${pc.connectionState} ans=${peer.remoteDescSet} txIce=${peer.txIceCount} rxIce=${peer.rxIceCount}) — staying on WS relay.`);
       closeP2pPeer(session, peerId, false);
     }
   }, 12000);
 
   pc.onIceCandidate.subscribe((candidate) => {
-    if (!candidate || !session.relayUplink || session.relayUplink.readyState !== 1) return;
+    if (!candidate) return;
+    const candJson = typeof candidate.toJSON === 'function' ? candidate.toJSON() : candidate;
+    if (!peer.offerSent) {
+      peer.earlyIce.push(candJson);
+      return;
+    }
+    if (!session.relayUplink || session.relayUplink.readyState !== 1) return;
     try {
+      peer.txIceCount++;
       session.relayUplink.send(JSON.stringify({
         type: 'rtc_ice',
         sessionId: session.id,
         peerId,
-        candidate: typeof candidate.toJSON === 'function' ? candidate.toJSON() : candidate
+        candidate: candJson
       }));
     } catch (_) {}
   });
@@ -1085,13 +1099,37 @@ async function startHostP2pPeer(session, joinMsg) {
   try {
     const offer = await pc.createOffer();
     await pc.setLocalDescription(offer);
+    // In werift, candidates gather during setLocalDescription() BEFORE it returns!
+    // Send pc.localDescription (with gathered host/srflx/relay candidates embedded) FIRST,
+    // then flush only any remaining trickle candidates not already present in the SDP.
+    const localSdp = pc.localDescription || offer;
+    const localSdpText = (localSdp && localSdp.sdp) || '';
     if (session.relayUplink && session.relayUplink.readyState === 1) {
       session.relayUplink.send(JSON.stringify({
         type: 'rtc_offer',
         sessionId: session.id,
         peerId,
-        sdp: offer
+        sdp: { type: localSdp.type || 'offer', sdp: localSdpText }
       }));
+      peer.offerSent = true;
+      const queued = peer.earlyIce.splice(0);
+      for (const candJson of queued) {
+        const line = (candJson && candJson.candidate) || '';
+        if (!line || localSdpText.includes(line)) continue;
+        try {
+          peer.txIceCount++;
+          session.relayUplink.send(JSON.stringify({
+            type: 'rtc_ice',
+            sessionId: session.id,
+            peerId,
+            candidate: candJson
+          }));
+        } catch (_) {}
+      }
+      if (peer.txIceCount === 0) {
+        const embedded = (localSdpText.match(/a=candidate:/g) || []).length;
+        peer.txIceCount = embedded;
+      }
     }
   } catch (err) {
     console.warn(`[WebRTC P2P] Offer failed for ${peerId}:`, err && err.message);
@@ -1195,12 +1233,29 @@ function ensureRelayUplink(session) {
       } else if (data.type === 'rtc_answer') {
         const peer = session.p2pPeers && session.p2pPeers.get(String(data.peerId || ''));
         if (peer && peer.pc && data.sdp) {
-          peer.pc.setRemoteDescription(data.sdp).catch(() => {});
+          peer.pc.setRemoteDescription(data.sdp).then(() => {
+            peer.remoteDescSet = true;
+            const pending = peer.pendingRemoteIce.splice(0);
+            for (const c of pending) {
+              peer.pc.addIceCandidate(c).catch((e) => {
+                console.warn(`[WebRTC P2P] pending addIceCandidate failed for ${peer.peerId}:`, e && e.message);
+              });
+            }
+          }).catch((e) => {
+            console.warn(`[WebRTC P2P] setRemoteDescription failed for ${peer.peerId}:`, e && e.message);
+          });
         }
       } else if (data.type === 'rtc_ice') {
         const peer = session.p2pPeers && session.p2pPeers.get(String(data.peerId || ''));
-        if (peer && peer.pc && data.candidate) {
-          peer.pc.addIceCandidate(data.candidate).catch(() => {});
+        if (peer && peer.pc && data.candidate && data.candidate.candidate) {
+          peer.rxIceCount++;
+          if (!peer.remoteDescSet) {
+            peer.pendingRemoteIce.push(data.candidate);
+          } else {
+            peer.pc.addIceCandidate(data.candidate).catch((e) => {
+              console.warn(`[WebRTC P2P] addIceCandidate failed for ${peer.peerId}:`, e && e.message);
+            });
+          }
         }
       } else if (data.type === 'voice_state') {
         const out = JSON.stringify({
