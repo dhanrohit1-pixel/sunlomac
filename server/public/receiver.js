@@ -1172,7 +1172,7 @@
       const routeTag = rtcActive
         ? (rtcRouteType || 'P2P')
         : (isRemoteHost ? 'RELAY' : 'LAN');
-      footerStatusEl.textContent = `v3.6.0 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
+      footerStatusEl.textContent = `v3.6.1 • ${routeTag} • ${codecLabel} • ${pktTag}${bufTag} • ${ctxTag}`;
     }
   }
 
@@ -1381,11 +1381,11 @@
     }
   }
 
-  function closeRtcPeer(notifyRelay) {
+  function closeRtcPeer(notifyRelay, preservePendingIce) {
     const wasActive = rtcActive;
     rtcActive = false;
     rtcRouteType = '';
-    rtcPendingIce = [];
+    if (!preservePendingIce) rtcPendingIce = [];
     rtcOfferInFlight = false;
     if (rtcDc) {
       try { rtcDc.onopen = null; rtcDc.onmessage = null; rtcDc.onclose = null; rtcDc.close(); } catch (_) {}
@@ -1410,7 +1410,8 @@
       if (resp.ok) {
         const json = await resp.json();
         if (json && Array.isArray(json.iceServers) && json.iceServers.length > 0) {
-          rtcIceCache = { expiresAt: Date.now() + 30 * 60 * 1000, iceServers: json.iceServers };
+          const ttlMs = json.turnEnabled ? 30 * 60 * 1000 : 30 * 1000;
+          rtcIceCache = { expiresAt: Date.now() + ttlMs, iceServers: json.iceServers };
           return json.iceServers;
         }
       }
@@ -1452,8 +1453,9 @@
 
   async function handleIncomingRtcOffer(offerSdp) {
     if (typeof RTCPeerConnection !== 'function' || !offerSdp || rtcOfferInFlight) return;
+    // Preserve any rtc_ice candidates that arrived before rtc_offer!
+    closeRtcPeer(false, true);
     rtcOfferInFlight = true;
-    closeRtcPeer(false);
 
     try {
       const iceServers = await fetchIceServersClient();
